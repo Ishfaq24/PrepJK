@@ -10,7 +10,7 @@ function field(value,name,max){
     'Enter '+name+' (up to '+max+' characters).');
   return value.trim();
 }
-function validate(q){
+export function validate(q){
   requireValue(Array.isArray(q?.options)&&q.options.length===4,'Provide four choices.');
   const options=q.options.map(value=>field(value,'an option',500));
   requireValue(new Set(options.map(o=>o.toLowerCase())).size===4,'Options must be distinct.');
