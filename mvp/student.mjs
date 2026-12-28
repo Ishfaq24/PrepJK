@@ -20,6 +20,7 @@ async function api(path,body,method=body?'POST':'GET'){
   return data;
 }
 function reset(){
+  globalThis.onresize=null;
   clearInterval(timer);
   active=null;
   conflict=false;
@@ -62,6 +63,8 @@ async function home(afterAuth=false){
   const waiting=d.history.find(h=>queue.load(h.id));
   if(waiting)return resume(waiting.id);
   const finished=d.history.filter(h=>h.submittedAt!==null);
+  const resumeTest=d.history.find(h=>h.submittedAt===null&&!h.waiting);
+  const nextTest=d.tests[0];
   const ongoing=d.history.length-finished.length;
   view.innerHTML=`<div class="workspace"><aside class="desk card"><strong>${esc(d.name||d.email)}</strong><small>${esc(d.role)}</small>
   ${d.target?`<p>Target exam · ${esc(d.target)}</p>`:''}
@@ -84,6 +87,7 @@ async function home(afterAuth=false){
   ${d.role==='admin'?button('exams','Manage exams')+button('mocks','Manage mocks'):''}
   </aside><div class="practice">
   <section class="summit"><small>JKSSB PREPARATION</small><h1>My practice</h1>
+  ${resumeTest?button('open','Resume test',resumeTest.id):nextTest?button('start','Start '+esc(nextTest.title),nextTest.id+':'+nextTest.revision):''}
   <div class="totals"><span><b>${d.tests.length}</b> Available</span><span><b>${ongoing}</b> In progress</span><span><b>${d.total-ongoing}</b> Completed</span></div>
   <svg viewBox="0 0 400 200" aria-hidden="true"><circle cx="292" cy="68" r="43" fill="#e8d99b"/>
   <path fill="#548d83" d="M0 200L130 72 168 103 243 14 400 181V200Z"/>
@@ -125,7 +129,14 @@ async function home(afterAuth=false){
 }
 function confirmSubmission(a){
   const answered=Object.keys(a.responses).length;
-  return confirm(`Submit this test?\n${answered} answered, ${a.questions.length-answered} unanswered, ${a.review.length} flagged.\nAnswers will be locked.`);
+  const dialog=document.querySelector('#finish');
+  if(!dialog?.showModal)return confirm(`Submit this test? ${answered} answered, ${a.questions.length-answered} unanswered, ${a.review.length} flagged.`);
+  dialog.querySelector('p').textContent=`${answered} answered, ${a.questions.length-answered} skipped, ${a.review.length} marked for review.`;
+  dialog.returnValue='';
+  dialog.showModal();
+  return new Promise(resolve=>{
+    dialog.onclose=()=>resolve(dialog.returnValue==='submit' && active===a && performance.now()<expires);
+  });
 }
 let paletteState={};
 function display(a,local=false){
@@ -137,7 +148,8 @@ function display(a,local=false){
   if(a.result){
     const r=a.result;
     view.innerHTML=`<h1>${esc(a.title)}</h1><div class="card result-top"><div class="score">${r.score} / ${r.max}</div>
-    <p>${r.correct} correct · ${r.incorrect} incorrect · ${r.unanswered} unanswered · ${r.accuracy}% accuracy</p></div>
+    <p><b class="correct">${r.correct} correct</b> · <b class="incorrect">${r.incorrect} incorrect</b> · ${r.unanswered} unanswered · ${r.accuracy}% accuracy</p>
+    ${r.rows.length?`<p>Marks lost to negative marking &nbsp; <strong>${Number(Math.max(0,r.correct*r.max/r.rows.length-r.score).toFixed(2))}</strong></p>`:''}</div>
     ${a.rankable?`<section class="card spaced comparison"><h2>Compare your score</h2>
       <p>See your best rank for this version of the test.</p>
       ${button('ranking','View leaderboard',a.id)}<div id="ranking" aria-live="polite"></div></section>`:''}
@@ -148,12 +160,34 @@ function display(a,local=false){
         <p>${x.correct} correct, ${x.incorrect} wrong, ${x.unanswered} skipped</p>
         <strong>${tried?Math.round(100*x.correct/tried)+'% accuracy':'No answers'}</strong></article>`;
     }).join('')}</div>
-    ${button('progress','My progress','','btn outline')}<h2 class="spaced">Answer review</h2>${r.rows.map(({q,chosen,state},i)=>`<article class="card review-card"><span class="tag">${state}</span>
+    ${button('progress','My progress','','btn outline')}${r.incorrect?'<button class="btn" id="retry-wrong">Retry wrong questions</button>':''}
+    <section id="retry-panel" hidden></section><h2 class="spaced">Answer review</h2>${r.rows.map(({q,chosen,state},i)=>`<article class="card review-card"><span class="tag ${state}">${state}</span>
     ${renderContext(q)}<h3>${i+1}. ${esc(q.prompt)}</h3><p>Your answer · ${esc(q.options[chosen]??'Skipped')}</p>
     <p>Correct answer · ${esc(q.options[q.correct])}</p><p class="muted">${esc(q.explanation)}</p>
     ${correctionNote(q,a.corrections?.find(n=>n.question===q.id),esc)}
     ${a.corrections?.some(n=>n.question===q.id)?'':a.reported?.includes(q.id)?button('reports','View my reports','','btn outline'):button('report','Report question',a.id+':'+i,'btn outline')}
     <button class="btn outline" data-do="bookmark"  data-id="${a.id}" data-question="${q.id}" aria-pressed="${a.bookmarked.includes(q.id)}">${a.bookmarked.includes(q.id)?'Remove bookmark':'Bookmark'}</button></article>`).join('')}`;
+    const retry=view.querySelector('#retry-wrong');
+    if(retry)retry.onclick=()=>{
+      const panel=view.querySelector('#retry-panel');
+      panel.hidden=!panel.hidden;
+      retry.textContent=panel.hidden?'Retry wrong questions':'Close retry';
+      if(panel.hidden)return;
+      const wrong=r.rows.filter(row=>row.state==='incorrect');
+      panel.innerHTML='<p>Practice only. Your score stays unchanged.</p>'+wrong.map(({q})=>
+        `<article class="card question">${renderContext(q)}<h2>${esc(q.prompt)}</h2>
+        ${q.options.map((o,i)=>`<button class="option" aria-pressed="false" data-choice="${i}">${esc(o)}</button>`).join('')}
+        <p role="status"></p></article>`).join('');
+      panel.querySelectorAll('article').forEach((card,i)=>{
+        const {q}=wrong[i];
+        card.onclick=e=>{
+          const choice=e.target.closest('[data-choice]');
+          if(!choice)return;
+          card.querySelectorAll('[data-choice]').forEach(b=>b.setAttribute('aria-pressed',String(b===choice)));
+          card.querySelector('[role=status]').textContent=Number(choice.dataset.choice)===q.correct?'Correct. '+q.explanation:'Incorrect. Try again.';
+        };
+      });
+    };
     return;
   }
   active=a;
@@ -165,14 +199,27 @@ function display(a,local=false){
   ${q.options.map((o,i)=>button('answer',esc(o),i,'option'+(a.responses[q.id]===i?' selected':''))).join('')}
   <div class="qactions">${button('clear','Clear','','btn outline')}${button('mark',a.review.includes(q.id)?'Unmark':'Mark for review','','btn secondary')}
   ${a.index?button('jump','Previous',a.index-1,'btn outline'):''}${a.index+1<a.questions.length?button('jump','Next',a.index+1):button('submit','Finish test')}</div></article>
-  <aside class="card"><p>${Object.keys(a.responses).length} answered · ${a.review.length} flagged</p>
+  <button class="btn sheet-trigger" popovertarget="questions">Question grid &middot; ${Object.keys(a.responses).length}/${a.questions.length} answered</button>
+  <aside id="questions" class="card"><button class="btn outline sheet-trigger" popovertarget="questions">Close grid</button><p>${Object.keys(a.responses).length} answered · ${a.review.length} flagged</p>
   <div class="navigator">
     <label>Subject<select id="jump-subject"><option value="">All subjects</option>${subjects.map((name,i)=>`<option value="${i}">${esc(name)}</option>`).join('')}</select></label>
     <label>Show<select id="jump-status"><option value="">All questions</option><option value="blank">Unanswered</option><option value="flag">Flagged</option><option value="done">Answered</option></select></label>
     <small role="status"></small>
   </div>
+  <div class="key"><span class="correct">&#10003; Answered</span> <span class="incorrect">&#9675; Unanswered</span> <span class="marked">&#9873; Review</span></div>
   <div class="palette">${a.questions.map((item,i)=>button('jump',i+1,i,'num'+(i===a.index?' current':'')+(item.id in a.responses?' answered':'')+(a.review.includes(item.id)?' review':''))).join('')}</div>
   ${button('submit','Submit test','','btn wide')}</aside></div>`;
+  const sheet=view.querySelector('#questions');
+  if(sheet && 'popover' in sheet){
+    const syncSheet=()=>{
+      const mobile=matchMedia('(max-width:800px)').matches;
+      if(mobile!==sheet.hasAttribute('popover'))sheet.popover=mobile?'auto':null;
+    };
+    syncSheet();
+    globalThis.onresize=syncSheet;
+  }
+  const finish=document.querySelector('#finish');
+  finish?.querySelectorAll?.('button').forEach((b,i)=>b.onclick=()=>finish.close(i?'submit':'cancel'));
   view.querySelectorAll('.option').forEach((el,i)=>el.setAttribute('aria-pressed',String(a.responses[q.id]===i)));
   view.querySelectorAll('.num').forEach((el,i)=>{
     const state=['Question '+(i+1),el.classList.contains('answered')?'answered':'unanswered'];
@@ -211,7 +258,9 @@ function display(a,local=false){
     const s=Math.max(0,Math.ceil((expires-performance.now())/1000));
     view.querySelector('.timer').textContent=Math.floor(s/60)+':'+String(s%60).padStart(2,'0');
     const clock=view.querySelector('.timer');
-    clock.classList?.toggle('urgent',s<=60);
+    clock.classList?.toggle('warning',s<=600 && s>300);
+    clock.classList?.toggle('urgent',s<=300);
+    if(!s)document.querySelector('#finish')?.close?.('expired');
     if(!s)view.querySelector('.exam-grid').inert=true;
     if(!pending&&Date.now()>=retryAt){
       if(dirty&&!conflict)run(save);
@@ -359,7 +408,7 @@ document.addEventListener('click',e=>{
     if(action==='submit')return run(async()=>{
       await save();
       if(dirty||!active)return;
-      if(confirmSubmission(active))
+      if(await confirmSubmission(active))
         display(await api('/attempts/'+active.id+'/submit',{seq:active.seq}));
     });
   }
@@ -472,7 +521,7 @@ document.addEventListener('click',e=>{
     if(action==='retry')return save();
     const a=active,q=a.questions[a.index];
     if(action==='submit'){
-      if(confirmSubmission(a))
+      if(await confirmSubmission(a))
         display(await api('/attempts/'+a.id+'/submit',{seq:a.seq}));
       return;
     }

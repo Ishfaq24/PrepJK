@@ -99,6 +99,7 @@ try {
 async function journey(){
  const issues=[];
  async function find(selector){
+   if(selector.startsWith('.num')||selector.startsWith('.palette'))await openGrid();
    for(let i=0;i<100;i++){
      const el=document.querySelector(selector);
      if(el&&!el.closest("[inert]")&&!el.disabled&&el.getClientRects().length)return el;
@@ -115,7 +116,17 @@ async function journey(){
    el.focus({preventScroll:true});
    el.click();
  }
- const act=name=>click('[data-do="'+name+'"]');
+ async function openGrid(){
+   await find('.question');
+   const sheet=document.querySelector('#questions[popover]');
+   if(sheet&&!sheet.matches(':popover-open'))await click('.exam-grid>.sheet-trigger');
+ }
+ async function act(name){
+   if(name==='submit')await openGrid();
+   else if(document.querySelector('#questions:popover-open'))await click('#questions .sheet-trigger');
+   await click('[data-do="'+name+'"]');
+   if(name==='submit')await click('#finish[open] .btn:last-child');
+ }
  async function check(selector){
    await find(selector);
    if(document.documentElement.scrollWidth>innerWidth)
@@ -146,13 +157,13 @@ async function journey(){
    filter('#jump-subject','3');
    if(document.querySelectorAll('.num:not([hidden])').length!==30)throw Error('Subject filter');
    await click('.palette button:nth-child(120)');
-   await find('.num.current[data-id="119"]');
+   await find('.question[aria-label^="Question 120 of"]');
    await click('.option[data-id="1"]');
    await find('.option.selected');
-   filter('#jump-subject','');
+   await openGrid(); filter('#jump-subject','');
    filter('#jump-status','flag');
    await click('.num.review');
-   await find('.num.current[data-id="0"]');
+   await find('.question[aria-label^="Question 1 of"]');
    await act('answer');
    await find('.option.selected');
    await act('submit');
@@ -174,9 +185,10 @@ async function journey(){
  await act('mark');
  await find('.num.review');
  await click('.palette button:nth-child(2)');
+ await find('.question[aria-label^="Question 2 of"]');
+ if(document.querySelector('.question').getBoundingClientRect().top<0)throw Error('Question above viewport');
  await find('.palette button:nth-child(2).current');
  await find('.palette [aria-current=step][data-id="1"]');
- if(document.querySelector('.question').getBoundingClientRect().top<0)throw Error('Question above viewport');
  await act('home');
  await check('.workspace');
  await act('open');

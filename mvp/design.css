@@ -177,3 +177,60 @@ main{padding:16px 12px}
 .billing select{display:block;max-width:100%}
 .billing .rank-grid strong{font-size:1.1rem;overflow-wrap:anywhere}
 .billing [data-order][hidden]{display:none}
+/* Exam hall */
+:root{
+  --ink:#172236;--paper:#fff;--border:#d6dee9;--muted:#526176;
+  --accent:#1f4e99;--green:var(--accent);--wash:#edf3fc;--on-primary:#fff;
+  --answered:#1d7a4c;--review:#6a48a8;--wrong:#b23a32;--amber:#8f5b00;--rust:#a8451f;
+  background:#f6f8fa;font-family:"Noto Sans","Noto Sans Devanagari","Noto Sans Arabic","Segoe UI",system-ui,sans-serif
+}
+:root[data-theme=dark]{
+  --ink:#e4e9f1;--paper:#182234;--border:#36465c;--muted:#afbed3;
+  --accent:#7fabf0;--green:var(--accent);--wash:#223451;--on-primary:#101826;
+  --answered:#5cc48f;--review:#b59ae8;--wrong:#f08a80;--amber:#f2c063;--rust:#e58a5f;background:#101826
+}
+h1,h2,h3,.score,.brand{font-family:"Source Serif 4",Georgia,serif}
+.top .mark{color:var(--rust);background:transparent}
+body:has(.exam-grid) .mark{color:var(--accent)}
+.btn:not(.outline,.secondary,.desk .btn){background:var(--accent);color:var(--on-primary)}
+.btn:not(.outline,.secondary,.desk .btn):hover{background:color-mix(in srgb,var(--accent) 85%,var(--ink))}
+.practice .summit{background:var(--paper);border:1px solid var(--border);color:var(--ink)}
+.summit h1{color:var(--ink)}
+.summit small{color:var(--rust)}
+.summit .btn{margin-bottom:24px;max-width:100%;overflow-wrap:anywhere}
+.practice .summit svg{opacity:.15;filter:grayscale(1);pointer-events:none}
+.question h2,.question .option,.review-card h3,.question-context{font-family:inherit;font-size:18px;line-height:1.6;letter-spacing:normal}
+.question h2,.review-card h3{font-weight:550}
+.question .option:before{border:1.5px solid var(--muted);border-radius:50%;height:32px;box-sizing:border-box;padding:0;line-height:29px;color:var(--muted);background:transparent;font-size:15px}
+.question .option[aria-pressed=true]:before{background:var(--accent);color:var(--on-primary);border-color:var(--accent)}
+.question .option[aria-pressed=true]{background:var(--wash);border-color:var(--accent)}
+.question progress{accent-color:var(--answered)}
+.timer,.num,.question>p,.score{font-variant-numeric:tabular-nums}
+.timer.warning{color:var(--amber)}
+.timer.urgent{color:var(--wrong);background:var(--paper);box-shadow:inset 0 0 0 1px}
+.correct,.tag.correct{color:var(--answered)}
+.incorrect,.tag.incorrect,.tag.unanswered{color:var(--wrong)}
+.marked,.qactions [data-do=mark]{color:var(--review)}
+.key{display:flex;flex-wrap:wrap;gap:10px;font-size:13px}
+#questions .num{position:relative;background:var(--paper);color:var(--wrong);border:1px dashed currentColor;border-radius:8px}
+#questions .answered{color:var(--answered);border-style:solid;border-radius:24px;background:color-mix(in srgb,var(--answered) 9%,var(--paper))}
+#questions .review{color:var(--review);border-style:solid;border-radius:8px 0 8px 8px}
+#questions .current{outline:2px solid var(--accent);background:var(--accent);color:var(--on-primary)}
+#questions .num:focus-visible{outline-offset:2px;outline:2px solid var(--ink)}
+.num.answered:before,.num.review:after{position:absolute;font-size:12px;line-height:1}
+.num.answered:before{content:"\2713";bottom:2px;right:5px}
+.num.review:after{content:"\2691";top:1px;left:3px}
+.result-top,.result-top .score{background:var(--paper);color:var(--ink)}
+.result-top .score{color:var(--accent)}
+#finish{padding:26px;border:1px solid var(--border);border-radius:16px;background:var(--paper);color:var(--ink);width:min(94vw,430px)}
+#finish .actions{flex-wrap:wrap}
+#finish::backdrop,#questions::backdrop{background:#10182670}
+.exam-grid .sheet-trigger{display:none}
+@supports selector(:popover-open){
+  @media(max-width:800px){
+    .exam-grid .sheet-trigger{display:flex}
+    .exam-grid>.sheet-trigger{position:sticky;bottom:10px;z-index:2}
+    #questions[popover]{position:fixed;inset:auto 0 0;margin:0 auto;width:100%;max-height:85dvh;overflow:auto;border-radius:20px 20px 0 0;padding:18px 18px max(18px,env(safe-area-inset-bottom))}
+    #questions .palette{max-height:34dvh}
+  }
+}
