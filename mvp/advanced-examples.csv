@@ -1,0 +1,21 @@
+subject,topic,prompt,option_a,option_b,option_c,option_d,correct,explanation,source,format,context
+Computer knowledge,Data structures,Which statements are correct?,1 and 2 only,"1, 2 and 4 only",2 and 3 only,All four,B,"A stack removes the newest item. A queue removes the oldest item. Binary search needs ordered data, and a tree has no cycles.",Original demo,statements,"A stack follows LIFO.
+A queue follows FIFO.
+Standard binary search works on any unsorted array.
+A tree is acyclic."
+Quantitative aptitude,Divisibility,Evaluate the assertion and reason.,Both true and R explains A,Both true but R does not explain A,A true and R false,A false and R true,A,"One of the two consecutive integers must be even, so their product contains a factor of two.",Original demo,assertion_reason,"The product of two consecutive integers is even.
+Exactly one of any two consecutive integers is even."
+Computer knowledge,Data structures,Choose the correct matching.,"1-A, 2-B, 3-C","1-C, 2-A, 3-B","1-B, 2-C, 3-A","1-C, 2-B, 3-A",C,"Stacks use LIFO, queues use FIFO and a min-heap has its smallest key at the root.",Original demo,matching,"Stack | Minimum key at root
+Queue | LIFO
+Min-heap | FIFO"
+Computer knowledge,Compilation,Order the conventional compiler phases from earliest to latest.,"1, 2, 3, 4","2, 4, 1, 3","4, 2, 1, 3","2, 1, 4, 3",B,"The lexer produces tokens, the parser builds structure, semantic checks follow and the compiler emits target code.",Original demo,chronology,"Semantic analysis
+Lexical analysis
+Target code generation
+Syntax analysis"
+Reasoning,Reading comprehension,How many books were still on the shelf at closing time?,12,15,17,19,C,The shelf held 24 minus 9 plus 2 books. The three books left on the desk were never placed on the shelf.,Original demo,passage,"A library shelf held 24 books at opening time. Readers borrowed nine books from it. Two of those nine were returned to the shelf before closing.
+
+Three additional books arrived but stayed on the desk. No other books moved."
+Quantitative aptitude,Number properties,Which statements are incorrect?,1 and 2 only,2 and 3 only,1 and 4 only,2 and 4 only,D,Two is an even prime. One has only one positive divisor and is not prime. Zero is even and every prime above two is odd.,Original demo,correct_incorrect,"Zero is even.
+Every prime is odd.
+Every prime greater than two is odd.
+One is prime."

@@ -1,0 +1,107 @@
+name: PrepJK release
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      deploy_staging:
+        description: Deploy the tested image to the configured staging host
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: bash -n deploy/staging.sh
+      - run: npm ci --ignore-scripts
+      - name: Unit, HTTP, browser and load checks
+        run: |
+          export BROWSER_PATH="$(command -v google-chrome)"
+          npm run release:check
+  image:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: prepjk_ci
+          POSTGRES_PASSWORD: disposable_ci_only
+          POSTGRES_DB: prepjk_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U prepjk_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build and exercise the release container on disposable PostgreSQL
+        run: |
+          set -euo pipefail
+          docker build -t "prepjk:$GITHUB_SHA" .
+          docker run -d --name candidate --network host --read-only --cap-drop ALL \
+            -e HOST=127.0.0.1 -e PUBLIC_ORIGIN=https://ci.example.org -e INVITE_ONLY=false \
+            -e DATABASE_URL=postgresql://prepjk_ci:disposable_ci_only@127.0.0.1:5432/prepjk_ci \
+            "prepjk:$GITHUB_SHA"
+          trap 'docker logs candidate; docker rm -f candidate' EXIT
+          curl --fail --retry 15 --retry-connrefused --retry-delay 2 http://127.0.0.1:3100/api/ready
+          node audit/smoke.mjs --ci-container
+          docker restart -t 35 candidate
+          curl --fail --retry 15 --retry-connrefused --retry-delay 2 http://127.0.0.1:3100/api/ready
+          node audit/smoke.mjs --ci-container --after-restart
+          docker save "prepjk:$GITHUB_SHA" -o image.tar
+          sha256sum image.tar > image.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prepjk-image
+          path: |
+            image.tar
+            image.sha256
+          retention-days: 7
+          compression-level: 0
+  staging:
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy_staging && github.ref == 'refs/heads/main'
+    needs: image
+    environment: staging
+    concurrency: prepjk-staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: prepjk-image
+      - name: Transfer verified image and check staging
+        env:
+          KEY: ${{ secrets.STAGING_SSH_KEY }}
+          HOST_KEYS: ${{ secrets.STAGING_KNOWN_HOSTS }}
+          TARGET: ${{ vars.STAGING_SSH_TARGET }}
+          SMOKE_ORIGIN: ${{ vars.STAGING_ORIGIN }}
+        run: |
+          set -euo pipefail
+          [[ "$TARGET" =~ ^[a-zA-Z0-9_]+@[a-zA-Z0-9.-]+$ ]]
+          [[ "$SMOKE_ORIGIN" =~ ^https://[a-zA-Z0-9.-]+$ ]]
+          sha256sum -c image.sha256
+          umask 077
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/deploy-key"
+          printf '%s\n' "$HOST_KEYS" > "$RUNNER_TEMP/known_hosts"
+          sshcmd=(ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/known_hosts" -i "$RUNNER_TEMP/deploy-key" "$TARGET")
+          "${sshcmd[@]}" docker load < image.tar
+          "${sshcmd[@]}" bash -s -- "prepjk:$GITHUB_SHA" < deploy/staging.sh
+          node audit/smoke.mjs --remote

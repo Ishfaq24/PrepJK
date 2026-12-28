@@ -1,0 +1,128 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHmac} from 'node:crypto';
+import {database} from '../mvp/database.mjs';
+import {testGateway,webhook,billing,passes} from '../mvp/billing.mjs';
+import {courses} from '../mvp/courses.mjs';
+
+const env={RAZORPAY_KEY_ID:'rzp_test_fixture',RAZORPAY_KEY_SECRET:'test',RAZORPAY_WEBHOOK_SECRET:'hook'};
+const now=1800000000000;
+async function fixture(t){
+  const db=await database(':memory:');
+  t.after(()=>db.close());
+  const user={id:'one',role:'student'},other={id:'two',role:'student'};
+  for(const {id} of [user,other])db.run("INSERT INTO users VALUES (?,?, 's','h','student')",id,id+'@example.org');
+  const exam={id:'exam1',revision:1,name:'Exam'};
+  db.run("INSERT INTO exam_versions(id,revision,actor,changed,state) VALUES ('exam1',1,'one',1,?)",JSON.stringify(exam));
+  db.run("INSERT INTO courses VALUES ('series','one',1,'published',1,?)",JSON.stringify({title:'Test',exam,premium:true,units:[{id:'m',revision:1,lesson:'Private notes'}]}));
+  db.run("INSERT INTO enrollments VALUES ('series','one',1)");
+  const link={id:'plink_test',short_url:'https://rzp.io/i/test',status:'created',payments:[{payment_id:'pay_test',status:'captured'}]};
+  const payment={id:'pay_test',amount:9900,currency:'INR',status:'captured',captured:true,amount_refunded:0};
+  const gateway=testGateway(env,async(url,options)=>{
+    assert.match(url,/^https:\/\/api.razorpay.com\/v1\//);
+    if(url.endsWith('/payment_links'))Object.assign(link,JSON.parse(options.body));
+    if(url.endsWith('/cancel'))link.status='cancelled';
+    return Response.json(url.includes('/payments/')?payment:link);
+  });
+  const call=(body,actor=user)=>billing(db,actor,body?'POST':'GET',body,now,gateway);
+  const lesson=async time=>(await courses(db,user,'GET',{},time)).items[0].units[0].lesson;
+  const raw=JSON.stringify({event:'payment_link.paid',payload:{payment_link:{entity:{id:link.id}}}});
+  const signature=createHmac('sha256','hook').update(raw).digest('hex');
+  const notify=(time=now,sig=signature)=>webhook(db,gateway,raw,sig,time);
+  return {db,call,link,payment,lesson,notify,other,user};
+}
+test('sandbox is opt-in and live credentials are rejected',()=>{
+  assert.equal(testGateway({}),null);
+  assert.throws(()=>testGateway({...env,RAZORPAY_KEY_ID:'rzp_live_demo'}));
+});
+test('only verified matching captured payments unlock lessons and replays never extend access',async t=>{
+  const {db,call,link,payment,lesson,notify,user,other}=await fixture(t);
+  const body={action:'create',scope:'exam1',amount:1};
+  const {id}=await call(body);
+  assert.equal(link.amount,9900);
+  await assert.rejects(call(body),{status:409});
+  assert.equal((await call(null,other)).orders.length,0);
+  await assert.rejects(call({action:'sync',id},other),{status:404});
+  await assert.rejects(courses(db,other,'POST',{action:'join',id:'series'},now),{status:403});
+  assert.equal(await lesson(now),undefined);
+  link.status='paid';link.amount_paid=9900;
+  await assert.rejects(notify(now,'00'.repeat(32)),{status:403});
+  payment.amount=1;
+  await assert.rejects(notify(),{status:409});
+  payment.amount=9900;payment.captured=false;
+  await assert.rejects(notify(),{status:409});
+  assert.equal(await lesson(now),undefined);
+  payment.captured=true;
+  await Promise.all([notify(),notify()]);
+  await notify(now+10000);
+  assert.equal(await lesson(now),'Private notes');
+  assert.equal((await passes(db,other.id,now)).size,0);
+  assert.equal((await passes(db,user.id,now)).has('premium'),false);
+  assert.equal(await lesson(now+30*86400000),undefined);
+  payment.amount_refunded=9900;
+  await call({action:'sync',id});
+  assert.equal(await lesson(now),undefined);
+  payment.amount_refunded=0;
+  await notify();
+  assert.equal((await call()).orders[0].status,'refunded');
+});
+test('cancelled premium checkout grants nothing',async t=>{
+  const {call,link,lesson}=await fixture(t);
+  const {id}=await call({action:'create',scope:'premium'});
+  assert.equal(link.amount,19900);
+  await call({action:'cancel',id});
+  assert.equal((await call()).orders[0].status,'cancelled');
+  assert.equal(await lesson(now),undefined);
+});
+
+test('discounts apply server prices, restrict plans and preserve receipts after deactivation',async t=>{
+ const {call,link,payment,notify,lesson,db}=await fixture(t);
+ const admin={id:'two',role:'admin'};
+ const create={action:'coupon',plan:'exam',days:2,code:'PILOT25',percent:25};
+ await assert.rejects(call(create),{status:403});
+ await assert.rejects(call({...create,percent:100},admin),{status:400});
+ await call(create,admin);
+ await assert.rejects(call(create,admin),{status:409});
+ await assert.rejects(call({action:'quote',scope:'premium',code:create.code}),{status:400});
+ const body={scope:'exam1',code:' pilot25 ',action:'create'};
+ await assert.rejects(call({...body,expected:1}),{status:409});
+ const {id}=await call({...body,amount:1});
+ assert.equal(link.amount,7425);
+ await call({action:'disable',id:create.code},admin);
+ await assert.rejects(call({action:'quote',scope:'exam',code:create.code}),{status:400});
+ payment.amount=link.amount;
+ link.status='paid';link.amount_paid=7425;
+ await notify();
+ await notify();
+ const report=await call(null,admin);
+ assert.equal(report.summary.gross,7425);
+ assert.equal(report.summary.discount,2475);
+ assert.equal(report.summary.active,1);
+ assert.equal(report.orders[0].code,'PILOT25');
+ assert.equal((await call()).summary,undefined);
+ assert.equal((await call()).orders[0].email,undefined);
+ await assert.rejects(call({action:'pause',id}),{status:403});
+ await call({action:'pause',id},admin);
+ assert.equal(await lesson(now),undefined);
+ assert.equal((await call(null,admin)).summary.paused,1);
+ await call({action:'restore',id},admin);
+ assert.equal(await lesson(now),'Private notes');
+ payment.amount_refunded=2500;
+ await notify();
+ assert.equal((await call(null,admin)).summary.net,4925);
+ assert.equal(await lesson(now),undefined);
+ payment.amount_refunded=7425;
+ await notify();
+ assert.equal((await call(null,admin)).summary.net,0);
+ assert.equal((await billing(db,admin,'GET',{},now+86400000)).summary.active,0);
+});
+
+test('expired coupon, disabled checkout and legacy refund totals',async t=>{
+ const {db,user,call}=await fixture(t);
+ const admin={id:'two',role:'admin'};
+ await call({action:'coupon',code:'DAY',days:1,plan:'all',percent:10},admin);
+ await assert.rejects(billing(db,user,'POST',{action:'quote',scope:'premium',code:'DAY'},now+86400000),{status:400});
+ await assert.rejects(billing(db,user,'POST',{action:'create',scope:'premium'},now),{status:409});
+ db.run("INSERT INTO billing(id,owner,scope,label,amount,created,status) VALUES ('old','one','premium','Premium',19900,1,'refunded')");
+ assert.equal((await call(null,admin)).summary.net,null);
+});

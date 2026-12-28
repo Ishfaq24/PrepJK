@@ -1,0 +1,118 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,rm} from 'node:fs/promises';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {snapshot} from '../mvp/snapshot.mjs';
+import {database} from '../mvp/database.mjs';
+import {service} from '../mvp/service.mjs';
+import {outbox,synchronize} from '../mvp/offline.mjs';
+
+async function setup(t,file=':memory:'){
+  const db=await database(file);
+  t.after(()=>db.close());
+  let now=500;
+  const backend=service(db,()=>now);
+  const credentials={email:'offline@example.org',password:'test offline editing'};
+  const {session}=await backend('POST','/register',credentials);
+  const api=async(path,body,method=body?'POST':'GET')=>(await backend(method,path,body,session)).data;
+  const a=await api('/attempts',{testId:'demo-mock'});
+  const draft={seq:a.seq,responses:{q1:1},index:2,review:['q1']};
+  return {api,a,draft,credentials,session,expire:()=>{now=a.deadline;}};
+}
+test('tab recovery persists only editable state and survives a lost acknowledgment',async t=>{
+  const {api,a,draft}=await setup(t);
+  const data=new Map();
+  const storage=()=>({getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)});
+  const queue=outbox(storage);
+  queue.stage({...a,...draft});
+  assert.deepEqual(outbox(storage).load(a.id),draft);
+  assert.equal(queue.load('other'),null);
+  const lost=async(...args)=>{await api(...args);throw Error('disconnected');};
+  await assert.rejects(synchronize(lost,a.id,draft),/disconnected/);
+  const recovered=await synchronize(api,a.id,queue.load(a.id));
+  assert.equal(recovered.seq,1);
+  assert.deepEqual(recovered.responses,draft.responses);
+  queue.clear(a.id);
+  assert.equal(queue.load(a.id),null);
+  assert.equal(outbox(()=>{throw Error();}).stage(a),false);
+});
+test('stale drafts cannot replace answers from another tab',async t=>{
+  const {api,a,draft}=await setup(t);
+  await synchronize(api,a.id,draft);
+  await assert.rejects(synchronize(api,a.id,{...draft,responses:{q1:2}}),{status:409});
+  assert.equal((await api('/attempts/'+a.id)).responses.q1,1);
+});
+test('late offline sync returns the authoritative score',async t=>{
+  const {api,a,draft,expire}=await setup(t);
+  expire();
+  const result=await synchronize(api,a.id,draft);
+  assert.equal(result.result.score,0);
+  assert.equal(result.submittedAt,a.deadline);
+});
+test('verified SQLite backup restores submitted scores, excludes sessions and refuses overwrite',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'prep-backup-'));
+  const [live,copy,restored]=['live','copy','restore'].map(f=>join(dir,f+'.sqlite'));
+  const {api,a,draft,credentials,session}=await setup(t,live);
+  await synchronize(api,a.id,draft);
+  await api('/attempts/'+a.id+'/submit',{seq:1});
+  await api('/recovery',{current:credentials.password});
+  snapshot(live,copy);
+  assert.throws(()=>snapshot(live,copy),{code:'EEXIST'});
+  snapshot(copy,restored,true);
+  const db=await database(restored);
+  t.after(()=>db.close());
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const backend=service(db);
+  await assert.rejects(backend('GET','/dashboard',{},session),{status:401});
+  assert.equal((await db.all('SELECT * FROM sessions')).length,0);
+  assert.equal((await db.all('SELECT * FROM recovery')).length,0);
+  const login=await backend('POST','/login',credentials);
+  const history=(await backend('GET','/dashboard',{},login.session)).data.history;
+  assert.equal(history[0].score,1);
+  assert.equal((await api('/profile')).hasCode,true);
+});
+test('student screen retries offline answers, flags and navigation when online',async t=>{
+  const {api,a}=await setup(t);
+  const listeners={},data=new Map(),nav={},notice={insertAdjacentHTML(){}};
+  const view={querySelector:()=>({}),querySelectorAll:()=>[]};
+  const on=(name,fn)=>{listeners[name]=fn;};
+  globalThis.document={addEventListener:on,querySelector:s=>({'#view':view,nav,'[role=alert]':notice})[s]};
+  globalThis.addEventListener=on;
+  globalThis.sessionStorage={getItem:k=>data.get(k),setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)};
+  t.after(()=>{delete globalThis.document;delete globalThis.addEventListener;delete globalThis.sessionStorage;});
+  t.mock.method(globalThis,'setInterval',()=>undefined);
+  let online=true;
+  t.mock.method(globalThis,'fetch',async(url,{method,body})=>{
+    if(!online)throw Error('Disconnected');
+    const result=await api(url.slice(4),body?JSON.parse(body):{},method);
+    return Response.json(result);
+  });
+  async function idle(){
+    for(let i=0;i<100&&view.inert;i++)await new Promise(resolve=>setTimeout(resolve,5));
+    assert.equal(view.inert,false);
+  }
+  async function click(action,id){
+    listeners.click({target:{closest:()=>({dataset:{do:action,id}})}});
+    await idle();
+  }
+  await import('../mvp/student.mjs?offline-test');
+  await idle();
+  await click('open',a.id);
+  online=false;
+  await click('answer','1');
+  await click('mark');
+  await click('jump','1');
+  await click('answer','2');
+  assert.equal(data.size,1);
+  assert.match(notice.textContent,/Retrying automatically/);
+  assert.equal((await api('/attempts/'+a.id)).seq,0);
+  online=true;
+  listeners.online();
+  await idle();
+  const remote=await api('/attempts/'+a.id);
+  assert.deepEqual(remote.responses,{q1:1,q2:2});
+  assert.deepEqual(remote.review,['q1']);
+  assert.equal(remote.index,1);
+  assert.equal(data.size,0);
+});
