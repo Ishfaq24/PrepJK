@@ -40,16 +40,16 @@ export function matchesPlan(plan,questions){
   return !actual.size&&new Set(questions.map(identity)).size===questions.length;
 }
 
-export function generate(items,exam,plan,random=Math.random){
+export function allocate(items,exam,plan,random=null){
   const permitted=exam?new Set(coverage(exam,[]).map(topicKey)):null;
   const pools=new Map();
   for(const item of items){
-    if(item.status!=='approved'||(permitted&&!permitted.has(topicKey(item.question))))continue;
+    if(item.status!=='approved'||item.eligible===false||(permitted&&!permitted.has(topicKey(item.question))))continue;
     const id=bucket(item.question);
     if(!pools.has(id))pools.set(id,[]);
     pools.get(id).push({id:item.id,key:identity(item.question)});
   }
-  for(const pool of pools.values()){
+  if(random)for(const pool of pools.values()){
     for(let i=pool.length-1;i>0;i--){
       const j=Math.floor(random()*(i+1));
       [pool[i],pool[j]]=[pool[j],pool[i]];
@@ -89,8 +89,46 @@ export function generate(items,exam,plan,random=Math.random){
       selected.push(slot);
       found++;
     }
-    if(found<row.count)shortages.push(row.subject+' / '+row.topic+' ('+row.difficulty+'): '+found+' available, '+row.count+' requested');
+    if(found<row.count)shortages.push({...row,available:found,missing:row.count-found});
   }
-  if(shortages.length)throw Error(shortages.join(' · '));
-  return selected.map(s=>s.id);
+  return {shortages,ids:selected.map(s=>s.id)};
+}
+
+export function generate(items,exam,plan,random=Math.random){
+  const {shortages,ids}=allocate(items,exam,plan,random);
+  if(shortages.length)throw Error(shortages.map(row=>
+    row.subject+' / '+row.topic+' ('+row.difficulty+'): '+row.available+' available, '+row.count+' requested'
+  ).join(' | '));
+  return ids;
+}
+
+// JKSSB notification 14/2025, items 323 and 324. Section quotas only.
+export const constable={
+  id:'constable-323-324-20261021',
+  source:'https://jkssb.nic.in/Pdf/Syllabus_constable_ARMED_IRP_SDRF_21102026.pdf',
+  name:'JKSSB Constable (Armed/IRP/SDRF)',
+  sections:[
+    ['General English',25,'English'],
+    ['General Knowledge and current affairs (India)',25,'India GK'],
+    ['General Knowledge with special reference to J&K',10,'J&K GK'],
+    ['Numerical and Reasoning Ability',25,'Quantitative aptitude','Reasoning'],
+    ['Basic Concepts of Computers',15,'Computer knowledge']
+  ]
+};
+function sectionOf(q){
+  return constable.sections.find(([subject,,...aliases])=>
+    [subject,...aliases].some(name=>normalize(name)===normalize(q.subject)));
+}
+export function constablePlan(items,random=null){
+  const grouped=[];
+  for(const item of items){
+    const section=sectionOf(item.question);
+    if(section)grouped.push({...item,question:{...item.question,subject:section[0],topic:'All topics',difficulty:'unrated'}});
+  }
+  const quotas=constable.sections.map(([subject,count])=>({subject,count,topic:'All topics',difficulty:'unrated'}));
+  return allocate(grouped,null,quotas,random);
+}
+export function matchesConstable(questions){
+  return questions.length===100 && new Set(questions.map(identity)).size===100 &&
+    constable.sections.every(section=>questions.filter(q=>sectionOf(q)===section).length===section[1]);
 }

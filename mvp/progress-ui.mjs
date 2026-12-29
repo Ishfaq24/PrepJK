@@ -1,6 +1,16 @@
 import {mountChart} from './chart.mjs';
 import {renderContext} from './formats.mjs';
 const rate=n=>n===null?'—':n+'%';
+function comparison(data,subject){
+  const row=data.study.subjectWeeks?.find(w=>w.subject===subject);
+  if(!row)return 'No answers in the last 14 days';
+  const {recent,prior}=row;
+  const label=w=>w.answered?rate(w.accuracy)+' ('+w.correct+'/'+w.answered+')':'No answers';
+  const delta=recent.accuracy-prior.accuracy;
+  const change=Math.min(recent.answered,prior.answered)<5?'Limited evidence':
+    delta===0?'Unchanged':(delta>0?'+':'')+delta+' percentage points';
+  return 'Last 7 days: '+label(recent)+' | Previous 7: '+label(prior)+' | '+change;
+}
 export async function openProgress(view,api,esc,initial,run){
   const data=await api('/progress');
   const {total,subjects,weak,trend,missed,saved}=data;
@@ -16,10 +26,17 @@ export async function openProgress(view,api,esc,initial,run){
         `<div><strong>${v}</strong><br>${label}</div>`).join('')}</div>
       <p class="muted">Accuracy counts answered questions only. Each completed attempt contributes once.</p>
     </section>
-    <div class="chart-slot"></div><section class="card spaced"><h2>Subject accuracy</h2>${subjects.map(s=>`
+    ${data.focus?.length?`<section class="card spaced"><h2>Recommended practice</h2>
+      <p>Based on your latest answers to up to 10 distinct questions per topic. One minute per question, +1 correct, -0.25 wrong. Starts or resumes a graded session.</p>
+      ${data.focus.map(t=>`<article class="spaced"><strong>${esc(t.topic)}</strong> &middot; ${esc(t.subject)}
+        <p>${t.wrong} of ${t.answered} incorrect${t.answered<5?' &middot; Limited evidence':''}</p>
+        <button class="btn" data-do="drill" data-id="focus" data-focus="${esc(t.key).replaceAll('"','&quot;')}">Practise this topic (${t.count})</button></article>`).join('')}
+    </section>`:''}
+    <div class="chart-slot"></div><section class="card spaced"><h2>Subject accuracy</h2>
+    <p class="muted">All-time accuracy with seven-day comparisons in India time. Changes require at least five answers in each period.</p>${subjects.map(s=>`
       <div class="performance"><div><b>${esc(s.subject)}</b><p class="muted">${s.correct} of ${s.answered} answered correctly · ${s.unanswered} skipped</p></div>
       <meter min="0" max="100" value="${s.accuracy??0}" aria-label="Accuracy for ${esc(s.subject).replaceAll('"','&quot;')}"></meter>
-      <strong>${rate(s.accuracy)}</strong></div>`).join('')}</section>
+      <strong>${rate(s.accuracy)}</strong></div><p class="muted subject-week">${comparison(data,s.subject)}</p>`).join('')}</section>
     <section class="card spaced"><h2>Topics to revisit</h2>
       ${weak.length?'<p class="muted">Topics with mistakes, lowest accuracy first. A single answer gives limited evidence.</p>':'<p>No mistakes recorded for tagged topics.</p>'}
       ${weak.map(t=>`<p><strong>${esc(t.topic)}</strong> · ${esc(t.subject)} · ${t.incorrect} wrong out of ${t.answered} answered (${t.accuracy}% correct)</p>`).join('')}

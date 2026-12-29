@@ -1,3 +1,4 @@
+import {reviewed} from './bank.mjs';
 import {identity,topicKey,coverage} from './planner.mjs';
 import {questionKey} from './progress.mjs';
 
@@ -27,7 +28,7 @@ export function readiness(items,exams,corrected=new Set()){
       prompt:group[0].question.prompt,context:group[0].question.context,conflict,
       copies:group.map(({id,status,question:q})=>({id,status,subject:q.subject,topic:q.topic,answer:q.options[q.correct],source:q.source}))
     });
-    if(!conflict)usable.push(...group.filter(i=>i.status==='approved'&&!corrected.has(questionKey(i))));
+    if(!conflict)usable.push(...group.filter(i=>reviewed(i)&&!corrected.has(questionKey(i))));
   }
   const reports=exams.filter(e=>!e.archived).map(exam=>{
     const topics=coverage(exam,[]).map(({subject,topic})=>({subject,topic,count:0,unrated:0}));

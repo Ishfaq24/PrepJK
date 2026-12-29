@@ -1,3 +1,4 @@
+import {reviewed} from './bank.mjs';
 import {attemptHistory} from './history.mjs';
 import {randomUUID} from 'node:crypto';
 import {startAttempt,evaluate} from '../src/engine.mjs';
@@ -67,7 +68,7 @@ export async function practicePool(db,now,mocks){
   const approved=new Set();
   for(const row of await db.all('SELECT state FROM question_versions v WHERE revision=(SELECT MAX(revision) FROM question_versions WHERE id=v.id)')){
     const q=JSON.parse(row.state);
-    if(q.status==='approved')approved.add(questionKey(q));
+    if(reviewed(q))approved.add(questionKey(q));
   }
   const pool=[],seen=new Set();
   for(const test of [...(mocks??await published(db)),tests[0]]){
@@ -82,7 +83,30 @@ export async function practicePool(db,now,mocks){
   return pool;
 }
 
-export async function practice(db,owner,mode,now){
+export function focusPlans(pool,history,now){
+  const groups=new Map();
+  const graded=history.filter(a=>a.result&&a.submittedAt<=now&&(!a.competition||a.deadline<=now))
+    .sort((a,b)=>b.submittedAt-a.submittedAt);
+  for(const a of graded)for(const {q,state} of a.result.rows){
+    if(state==='unanswered'||!topicOf(q))continue;
+    const key=topicId(q);
+    if(!groups.has(key))groups.set(key,{key,subject:q.subject,topic:topicOf(q),seen:new Map(),questions:[]});
+    const g=groups.get(key);
+    if(g.seen.size<10&&!g.seen.has(questionKey(q)))g.seen.set(questionKey(q),state);
+  }
+  for(const q of pool)if(topicOf(q))groups.get(topicId(q))?.questions.push(q);
+  const plans=[];
+  for(const {key,subject,topic,seen,questions} of groups.values()){
+    const wrong=[...seen.values()].filter(v=>v==='incorrect').length;
+    if(!wrong||!questions.length)continue;
+    const priority=q=>seen.get(questionKey(q))==='incorrect'?0:seen.has(questionKey(q))?2:1;
+    const selected=questions.sort((a,b)=>priority(a)-priority(b)).slice(0,5);
+    plans.push({key,subject,topic,wrong,answered:seen.size,count:selected.length,questions:selected});
+  }
+  return plans.sort((a,b)=>b.wrong/b.answered-a.wrong/a.answered||b.wrong-a.wrong);
+}
+
+export async function practice(db,owner,mode,now,focus){
   const today=istDay(now);
   const pool=await practicePool(db,now);
   const history=[],existing=new Map();
@@ -92,19 +116,22 @@ export async function practice(db,owner,mode,now){
       a.result=evaluate(a.snapshot,a);
     }
     if(a.practice&&(a.practice==='daily'?istDay(a.startedAt)===today:a.submittedAt===null)){
-      existing.set(a.practice,{id,done:a.submittedAt!==null,count});
+      existing.set(a.practice==='focus'?a.focus:a.practice,{id,done:a.submittedAt!==null,count});
     }
     history.push(a);
   }
-  if(existing.has(mode))return {id:existing.get(mode).id};
+  const sessionKey=mode==='focus'?focus:mode;
+  if(existing.has(sessionKey))return {id:existing.get(sessionKey).id};
   const plan=selectPractice(pool,history,now);
   if(!mode)return {date:dayLabel(today),due:plan.due,upcoming:plan.upcoming,
     sessions:Object.entries(titles).map(([type,title])=>({type,title,count:plan[type].length,...existing.get(type)}))};
-  const questions=plan[mode];
+  const target=mode==='focus'?focusPlans(pool,history,now).find(p=>p.key===focus):null;
+  const questions=mode==='focus'?target?.questions??[]:plan[mode];
   if(!questions.length)throw Object.assign(Error('No eligible questions. Refresh your practice schedule.'),{status:409});
   const id=randomUUID();
   const test={id:'practice-'+mode+'-'+id,revision:1,title:titles[mode]+' · '+dayLabel(today),minutes:questions.length,marks:1,penalty:0.25,questions};
-  const a={...startAttempt(test,now),practice:mode};
+  if(target)test.title='Topic practice - '+target.topic;
+  const a={...startAttempt(test,now),practice:mode,...(target?{focus}:{})};
   const insert=['INSERT INTO attempts VALUES (?,?,?,?,0)',id,owner,now,JSON.stringify(a)];
   if(mode==='daily'){
     try{

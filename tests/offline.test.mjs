@@ -89,15 +89,20 @@ test('student screen retries offline answers, flags and navigation when online',
     return Response.json(result);
   });
   async function idle(){
-    for(let i=0;i<100&&view.inert;i++)await new Promise(resolve=>setTimeout(resolve,5));
+    for(let i=0;i<100&&nav.inert;i++)await new Promise(resolve=>setTimeout(resolve,5));
     assert.equal(view.inert,false);
   }
   async function click(action,id){
     listeners.click({target:{closest:()=>({dataset:{do:action,id}})}});
     await idle();
   }
+  online=false;
   await import('../mvp/student.mjs?offline-test');
   await idle();
+  assert.match(notice.textContent,/Could not load your tests/);
+  online=true;
+  await click('home');
+  assert.match(view.innerHTML,/workspace/);
   await click('open',a.id);
   online=false;
   await click('answer','1');
@@ -115,4 +120,18 @@ test('student screen retries offline answers, flags and navigation when online',
   assert.deepEqual(remote.review,['q1']);
   assert.equal(remote.index,1);
   assert.equal(data.size,0);
+});
+
+test('reload with a newer edit recovers exactly one unacknowledged write',async t=>{
+  const {api,a,draft}=await setup(t);
+  let stored;
+  const queue=outbox(()=>({setItem:(_,v)=>stored=v,getItem:()=>stored}));
+  await synchronize(api,a.id,draft);
+  queue.stage({...a,...draft,responses:{q1:2}},draft);
+  const restored=queue.load(a.id);
+  const saved=await synchronize(api,a.id,restored);
+  assert.equal(saved.responses.q1,2);
+  assert.equal(saved.seq,2);
+  await synchronize(api,a.id,{...draft,seq:2});
+  await assert.rejects(synchronize(api,a.id,restored),{status:409});
 });

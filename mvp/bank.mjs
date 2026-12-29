@@ -21,11 +21,16 @@ export function validate(q){
     explanation:field(q.explanation,'an explanation',3000),source:field(q.source,'a source',500)};
 }
 
+export function reviewed(item){
+  return item.status==='approved' && !!item.author && !!item.reviewer &&
+    item.author!==item.reviewer && typeof item.rights==='string' && !!item.rights.trim();
+}
 function actions(q,user){
   const admin=user.role==='admin';
   const own=q.author===user.id;
   if(q.status==='draft' && own && (admin||user.role==='author'))return ['edit','submit','archive'];
   if(q.status==='review' && !own && (admin||user.role==='reviewer'))return ['approve','return'];
+  if(admin && q.status==='approved' && !reviewed(q))return ['submit','archive'];
   if(admin && ['draft','approved'].includes(q.status))return ['archive'];
   return [];
 }
@@ -43,7 +48,7 @@ export async function bank(db,user,method,path,body,now){
   }
   const canCreate=user.role!=='reviewer';
   const conflict='This question changed. Refresh the question bank.';
-  const expose=q=>({...q,actions:actions(q,user)});
+  const expose=q=>({...q,eligible:reviewed(q),actions:actions(q,user)});
   if(method==='GET'&&path==='/bank'){
     const rows=await db.all(`SELECT state FROM question_versions v WHERE revision=(
       SELECT MAX(revision) FROM question_versions WHERE id=v.id
@@ -68,7 +73,11 @@ export async function bank(db,user,method,path,body,now){
     next={...q,revision:revision+1};
     if(action==='edit')next.question=validate(body.question);
     if(action==='submit')next.status='review';
-    if(action==='approve')next.status='approved';
+    if(action==='approve'){
+      next.rights=field(body.rights,'a usage rights reference',500);
+      next.reviewer=user.id;
+      next.status='approved';
+    }
     if(action==='archive')next.status='archived';
     if(action==='return'){
       next.status='draft';

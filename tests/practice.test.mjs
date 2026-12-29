@@ -95,3 +95,57 @@ test('unreleased competitions and corrected sample keys stay out of new quizzes'
   assert.ok(current.questions.every(q=>![first,second].includes(q.id)));
   assert.deepEqual((await call('/attempts/'+id)).questions,a.questions);
 });
+
+test('focus drills are personal, resumable and clear after a correct retry',async t=>{
+  const {call,account,advance}=await setup(t);
+  const a=await call('/attempts',{testId:'demo-mock'});
+  const finish=async(id,choice)=>{
+    const path='/attempts/'+id;
+    await call(path,{seq:0,index:0,review:[],responses:{q1:choice}},'PUT');
+    await call(path+'/submit',{seq:1});
+  };
+  await finish(a.id,0);
+  const data=await call('/progress');
+  const [focus]=data.focus;
+  assert.equal(focus.topic,'Percentages');
+  assert.equal(focus.questions,undefined);
+  assert.equal(focus.wrong,1);
+  const body={mode:'focus',focus:focus.key};
+  const other=await account('other@example.org');
+  await assert.rejects(other('/practice',body),{status:409});
+  advance(7*day);
+  await call('login');
+  const {id}=await call('/practice',body);
+  assert.equal((await call('/practice',body)).id,id);
+  const drill=await call('/attempts/'+id);
+  assert.deepEqual(drill.questions.map(q=>q.id),['q1']);
+  assert.equal(drill.questions[0].correct,undefined);
+  await finish(id,1);
+  const after=await call('/progress');
+  assert.equal(after.focus.length,0);
+  const [week]=after.study.subjectWeeks;
+  assert.equal(week.recent.accuracy,100);
+  assert.equal(week.prior.accuracy,0);
+});
+
+test('daily summary reflects personal goals and graded work without exposing answer keys',async t=>{
+  const {call,account,advance}=await setup(t);
+  const summary=()=>call('/progress/today');
+  assert.equal((await summary()).week.accuracy,null);
+  await call('/goal',{target:15},'PUT');
+  const {id}=await call('/attempts',{testId:'demo-mock'});
+  const path='/attempts/'+id;
+  await call(path,{seq:0,index:0,responses:{q1:0,q2:1},review:[]},'PUT');
+  assert.equal((await summary()).daily.at(-1).count,0);
+  await call(path+'/submit',{seq:1});
+  const data=await summary();
+  assert.deepEqual([data.target,data.streak,data.best,data.week.accuracy,data.daily.at(-1).count],[15,1,1,50,2]);
+  assert.equal(data.focus.topic,'Percentages');
+  assert.equal(data.focus.questions,undefined);
+  assert.equal(data.due,0);
+  advance(10000);
+  assert.equal((await summary()).due,2);
+  const other=await account('fresh@example.org');
+  const fresh=await other('/progress/today');
+  assert.deepEqual([fresh.target,fresh.streak,fresh.focus],[10,0,null]);
+});

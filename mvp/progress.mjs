@@ -53,7 +53,7 @@ export const topicId=q=>JSON.stringify([normalize(q.subject),normalize(topicOf(q
 
 export function studyPlan(attempts,tests,now,target=10){
   const today=istDay(now),days=new Map(),topics=new Map();
-  const week=[{answered:0,correct:0},{answered:0,correct:0}];
+  const week=[{answered:0,correct:0},{answered:0,correct:0}],bySubject=new Map();
   const sorted=attempts.filter(a=>a.result&&a.submittedAt<=now).sort((a,b)=>b.submittedAt-a.submittedAt);
   for(const a of sorted){
     const day=istDay(a.submittedAt);
@@ -64,6 +64,8 @@ export function studyPlan(attempts,tests,now,target=10){
       days.get(day).add(key);
       const period=week[Math.floor((today-day)/7)];
       if(period){
+        if(!bySubject.has(q.subject))bySubject.set(q.subject,[counts(),counts()]);
+        tally(bySubject.get(q.subject)[Math.floor((today-day)/7)],state);
         period.answered++;
         if(state==='correct')period.correct++;
       }
@@ -109,5 +111,6 @@ export function studyPlan(attempts,tests,now,target=10){
     return {date:new Date(d*dayMs).toISOString().slice(0,10),count:days.get(d)?.size??0};
   });
   return {target,streak,best,daily,mastery,recommendations,
+    subjectWeeks:[...bySubject].map(([subject,[recent,prior]])=>({subject,recent,prior})),
     week:week.map(p=>({...p,accuracy:p.answered?Math.round(p.correct*100/p.answered):null}))};
 }
