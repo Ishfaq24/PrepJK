@@ -54,8 +54,9 @@ export async function openAdmin(view,api,run,esc,tab='overview',query='',role=''
   if(tab==='beta'){
     const metric=(n,d)=>d?n+' / '+d+' ('+Math.round(100*n/d)+'%)':'No eligible data';
     body.innerHTML=tiles([['Participants',s.members],['Started a test',metric(s.activated,s.members)],
-      ['Finalized tests',metric(s.completed,s.started)],['Day 7 return',metric(s.returned,s.eligible)]])+
-      `<p class="spaced">Only participating students count. Tests include practice and timed submissions, including finalized timeouts. Day 7 counts a new start on the seventh calendar day after joining (India time), once that day ends.</p>
+      ['Finalized tests',metric(s.completed,s.started)],['Submitted by student',s.outcomes.manual],
+      ['Time expired',s.outcomes.expired],['Reason unknown',s.outcomes.unknown],['Day 7 return',metric(s.returned,s.eligible)]])+
+      `<p class="spaced">Only participating students count. Tests include practice and timed submissions, including finalized timeouts. Older tests without a recorded finish reason appear as unknown. Day 7 counts a new start on the seventh calendar day after joining (India time), once that day ends.</p>
        <div class="admin-grid">${group('Would consider a paid pass',s.interests)}${group('Latest reported issue',s.issues)}</div>
        <p>Feedback shows one current response per participant. Unanswered means no feedback submitted. Crash reports are self-reported.</p>`;
     return;

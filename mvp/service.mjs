@@ -6,7 +6,7 @@ import {beta} from './beta.mjs';
 import {ranking} from './ranking.mjs';
 import {attemptHistory} from './history.mjs';
 import {platformStats,manageUsers} from './admin.mjs';
-import {practice,practicePool,selectPractice} from './practice.mjs';
+import {practice,practicePool,selectPractice,focusPlans} from './practice.mjs';
 import {competitions} from './competitions.mjs';
 import {accountAction} from './account.mjs';
 import {reports,annotations} from './reports.mjs';
@@ -119,8 +119,9 @@ export function service(db,clock=Date.now,{inviteOnly=false,gateway=null}={}){
     if(method==='GET'&&board)return {data:await ranking(db,user,board[1])};
     if(route==='GET /practice')return {data:await practice(db,owner,null,clock())};
     if(route==='POST /practice'){
-      check(['daily','adaptive','revision'].includes(body.mode));
-      return {data:await practice(db,owner,body.mode,clock())};
+      check(['daily','adaptive','revision','focus'].includes(body.mode));
+      if(body.mode==='focus')check(typeof body.focus==='string'&&body.focus.startsWith('['));
+      return {data:await practice(db,owner,body.mode,clock(),body.focus)};
     }
     async function bookmarks(){
       const rows=await db.all('SELECT question_key,attempt FROM bookmarks WHERE owner=?',owner);
@@ -137,6 +138,7 @@ export function service(db,clock=Date.now,{inviteOnly=false,gateway=null}={}){
           if(action==='submit'||isExpired(a,now)){
             if(action==='submit'&&!isExpired(a,now))check(body.seq===seq,409,'Attempt changed. Reopen it before submitting.');
             a=submit(a,now);
+            a.finishReason=isExpired(a,now)?'expired':'manual';
             a.result=JSON.parse(JSON.stringify(evaluate(a.snapshot,a)));
           }else{
             check(body.seq===seq,409,'Attempt changed. Reopen it before editing.');
@@ -174,7 +176,7 @@ export function service(db,clock=Date.now,{inviteOnly=false,gateway=null}={}){
       await db.run('INSERT INTO practice_goals(owner,target) VALUES (?,?) ON CONFLICT(owner) DO UPDATE SET target=excluded.target',owner,target);
       return {data:{target}};
     }
-    if(route==='GET /progress'){
+    if(route==='GET /progress'||route==='GET /progress/today'){
       const rows=await attemptHistory(db,owner);
       const attempts=[];
       for(const {id,a,title} of rows){
@@ -182,12 +184,18 @@ export function service(db,clock=Date.now,{inviteOnly=false,gateway=null}={}){
         if(a.result)attempts.push({id,title,submittedAt:a.submittedAt,result:a.result});
         else if(isExpired(a,clock()))attempts.push(await read(id,'progress'));
       }
-      const data=summarize(attempts,await bookmarks());
+      const brief=route==='GET /progress/today';
+      const data=brief?{}:summarize(attempts,await bookmarks());
       const goal=await db.one('SELECT target FROM practice_goals WHERE owner=?',owner);
       const now=clock(),mocks=await published(db);
-      data.study=studyPlan(attempts,[...mocks,...tests],now,goal?.target);
+      data.study=studyPlan(attempts,brief?[]:[...mocks,...tests],now,goal?.target);
       const pool=await practicePool(db,now,mocks);
+      data.focus=focusPlans(pool,attempts,now).slice(0,3).map(({questions,...summary})=>summary);
       const {due,upcoming}=selectPractice(pool,attempts,now);
+      if(brief){
+        const {daily,target,streak,best,week}=data.study;
+        return {data:{daily,target,streak,best,week:week[0],due,focus:data.focus[0]??null}};
+      }
       data.study.reviews={due,upcoming};
       const entries=[...data.missed,...data.saved];
       const notes=new Map((await annotations(db,entries)).map(n=>[n.key,n]));

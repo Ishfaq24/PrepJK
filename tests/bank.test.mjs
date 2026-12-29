@@ -46,7 +46,11 @@ test('independent review, changes, approval and archive retain all revisions',as
   await act(admin,'edit',{question:{...question,explanation:'3 + 4 = 7'}});
   await act(admin,'submit');
   assert.equal((await review()).items[0].question.explanation,'3 + 4 = 7');
-  await act(review,'approve');
+  await assert.rejects(act(review,'approve'),{status:400});
+  await assert.rejects(act(review,'approve',{rights:'   '}),{status:400});
+  await act(review,'approve',{rights:'Original exercise'});
+  assert.equal(item.rights,'Original exercise');
+  assert.notEqual(item.author,item.reviewer);
   assert.equal(item.status,'approved');
   await assert.rejects(act(admin,'edit',{question}),{status:403});
   await act(admin,'archive');
@@ -67,4 +71,29 @@ test('invalid options and stale edits cannot overwrite a valid revision',async t
   assert.equal(results.filter(r=>r.status==='fulfilled').length,1);
   assert.equal(results.find(r=>r.status==='rejected').reason.status,409);
   assert.equal((await author()).items[0].revision,2);
+});
+
+import {reviewBatch} from '../mvp/bank-ui.mjs';
+
+test('bulk review checks permissions and notes before sending, preserves revisions and stops on uncertain writes',async()=>{
+  const items=['first','stale','third','lost','never'].map(id=>({id,actions:['approve','return'],revision:4}));
+  const sent=[];
+  const api=async(path,body)=>{
+    sent.push({path,body});
+    if(path.endsWith('stale'))throw Object.assign(Error('Changed'),{status:409});
+    if(path.endsWith('lost'))throw Error('Offline');
+    return {id:path.split('/').pop()};
+  };
+  await assert.rejects(reviewBatch(api,items,'approve','   '));
+  await assert.rejects(reviewBatch(api,items,'submit'));
+  await assert.rejects(reviewBatch(api,[items[0],items[0]],'return','Check'));
+  assert.equal(sent.length,0);
+  const result=await reviewBatch(api,items,'approve',' Original ');
+  assert.equal(sent.length,4);
+  assert.deepEqual(sent[0].body,{action:'approve',revision:4,rights:'Original'});
+  assert.deepEqual(result.saved,[{id:'first'},{id:'third'}]);
+  assert.deepEqual(result.failed,['stale - Changed']);
+  assert.equal(result.uncertain,'lost');
+  await reviewBatch(api,[items[0]],'return','Check explanation');
+  assert.deepEqual(sent.at(-1).body,{action:'return',revision:4,feedback:'Check explanation'});
 });

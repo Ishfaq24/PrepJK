@@ -1,54 +1,46 @@
+import {gkDrafts} from './gk-drafts.mjs';
 import assert from 'node:assert/strict';
 import {database} from './database.mjs';
 import {papers} from './beta-papers.mjs';
-import {published,compose} from './mocks.mjs';
+import {pathToFileURL} from 'node:url';
 import {answer,startAttempt,evaluate,submit} from '../src/engine.mjs';
 
-const mocks=papers();
-for(const mock of mocks){
-  for(const [offset,score] of [[0,120],[1,-30]]){
-    let attempt=startAttempt(mock);
-    for(const q of mock.questions)attempt=answer(attempt,mock,q.id,(q.correct+offset)%4);
-    assert.equal(evaluate(mock,submit(attempt)).score,score);
-  }
-}
-const local=process.argv.includes('--sqlite');
-if(!local&&!process.env.DATABASE_URL?.trim())throw Error('Configure DATABASE_URL or specify --sqlite.');
-const db=await database(undefined,local?undefined:process.env.DATABASE_URL);
-try{
-  // Audit the CLI import separately from human accounts. This identifier
-  // cannot pass the login email validator and carries no staff permissions.
-  const actor='system:beta-import';
-  const now=Date.now(),writes=[];
+export async function importDrafts(db,actor){
+  const mocks=papers();
   for(const mock of mocks){
-    const old=await db.one('SELECT state FROM mock_versions WHERE id=? AND revision=1',mock.id);
-    if(old){
-      assert.deepEqual(JSON.parse(old.state),mock,'Beta version differs. Refusing to overwrite.');
-      continue;
+    for(const [offset,score] of [[0,120],[1,-30]]){
+      let attempt=startAttempt(mock);
+      for(const q of mock.questions)attempt=answer(attempt,mock,q.id,(q.correct+offset)%4);
+      assert.equal(evaluate(mock,submit(attempt)).score,score);
     }
+  }
+
+  mocks.push({questions:gkDrafts()});
+  const user=await db.one('SELECT role FROM users WHERE id=?',actor);
+  assert(['author','admin'].includes(user?.role),'Specify an existing author or administrator ID.');
+  const now=Date.now(),writes=[];
+  const existing=new Map((await db.all('SELECT id,state FROM question_versions WHERE revision=1')).map(row=>[row.id,row.state]));
+  for(const mock of mocks){
     for(const {id,revision,...question} of mock.questions){
-      const state={id,revision,author:actor,status:'approved',question};
+      if(existing.has(id)){
+        assert.deepEqual(JSON.parse(existing.get(id)).question,question,'Existing question differs. Import cancelled.');
+        continue;
+      }
+      const state={id,revision,author:actor,status:'draft',question};
       writes.push(['INSERT INTO question_versions(id,revision,actor,changed,event,state) VALUES (?,?,?,?,?,?)',
         id,revision,actor,now,'beta-import',JSON.stringify(state)]);
     }
-    writes.push(['INSERT INTO mock_versions(id,revision,status,actor,changed,state) VALUES (?,?,?,?,?,?)',
-      mock.id,1,mock.status,actor,now,JSON.stringify(mock)]);
   }
-  if(writes.length){
-    const existing=await db.one('SELECT email,role FROM users WHERE id=?',actor);
-    if(existing)assert(existing.email===actor && existing.role==='system','Import identity conflict.');
-    const setup=existing?[]:[[
-      "INSERT INTO users(id,email,salt,hash,role) VALUES (?,?,'disabled','disabled','system')",actor,actor
-    ]];
-    await db.batch([...setup,...writes]);
-  }
-  console.log(local?'SQLite':'PostgreSQL',writes.length,'rows inserted');
-  const live=await published(db);
-  for(const mock of mocks){
-    const saved=live.find(m=>m.id===mock.id);
-    assert.deepEqual(saved,mock,'Published version has changed or was withdrawn.');
-    const rebuilt=await compose(db,{...mock,ids:mock.questions.map(q=>q.id)});
-    assert.deepEqual(rebuilt.questions,saved.questions,'Question bank has changed.');
-    console.log(saved.title,saved.questions.length);
-  }
-}finally{await db.close();}
+  if(writes.length)await db.batch(writes);
+  return writes.length;
+}
+
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+  const local=process.argv.includes('--sqlite');
+  const actor=process.argv.find(arg=>arg.startsWith('--author='))?.slice(9);
+  if(!actor)throw Error('Provide --author=<user-id> to assign drafts for review.');
+  if(!local&&!process.env.DATABASE_URL?.trim())throw Error('Configure DATABASE_URL or specify --sqlite.');
+  const db=await database(undefined,local?undefined:process.env.DATABASE_URL);
+  try{console.log(await importDrafts(db,actor),'drafts inserted. No mocks published.');}
+  finally{await db.close();}
+}

@@ -4,6 +4,15 @@ import {createServer} from 'node:http';
 import {once} from 'node:events';
 import {handler,settings} from '../mvp/server.mjs';
 
+test('Render fallback uses a validated HTTPS origin and respects explicit overrides',()=>{
+ const env={NODE_ENV:'production',DATABASE_URL:'postgres://db/test',RENDER_EXTERNAL_URL:'https://prepjk.onrender.com'};
+ assert.equal(settings(env).publicOrigin,env.RENDER_EXTERNAL_URL);
+ assert.equal(settings({...env,PUBLIC_ORIGIN:'https://example.org'}).publicOrigin,'https://example.org');
+ for(const url of ['http://example.org','https://example.org/path','https://example.org/'])
+   assert.throws(()=>settings({...env,RENDER_EXTERNAL_URL:url}));
+ assert.throws(()=>settings({...env,PUBLIC_ORIGIN:'http://example.org'}));
+});
+
 test('deployment settings prevent accidental local database fallback',()=>{
  const env={NODE_ENV:'production',PUBLIC_ORIGIN:'https://example.org',DATABASE_URL:'postgres://db/test'};
  assert.equal(settings({}).host,'127.0.0.1');

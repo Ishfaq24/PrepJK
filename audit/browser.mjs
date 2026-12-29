@@ -19,7 +19,7 @@ async function staff(role){
 const admin=await staff('admin'),reviewer=await staff('reviewer');
 const q=await admin('/bank',{question:{subject:'Math',topic:'Addition',prompt:'2 + 2?',options:['3','4','5','6'],correct:1,explanation:'Two pairs make four.',source:'Fixture'}});
 await admin('/bank/'+q.id,{action:'submit',revision:1});
-await reviewer('/bank/'+q.id,{action:'approve',revision:2});
+await reviewer('/bank/'+q.id,{action:'approve',revision:2,rights:'Original test fixture'});
 for(const title of ['Alpha','Beta'])await admin('/mocks',{action:'save',title,marks:1,penalty:0,minutes:5,ids:[q.id]});
 const pilot=await admin('/exams',{action:'save',name:'Pilot exam',subjects:[{name:'Math',topics:['Addition','Division']}]});
 await admin('/bank',{question:{subject:'Math',topic:'Addition',prompt:'2 + 2?',options:['3','4','5','6'],correct:1,explanation:'Check source.',source:'Second copy'}});
@@ -31,10 +31,11 @@ const ids=[];
 for(let i=1;i<=120;i++){
  const item=await admin('/bank',{question:{subject:'Section '+Math.ceil(i/30),topic:'Addition',prompt:i+' + 1?',options:[i,i+1,i+2,i+3].map(String),correct:1,explanation:'Add one.',source:'Synthetic'}});
  await admin('/bank/'+item.id,{action:'submit',revision:1});
- await reviewer('/bank/'+item.id,{action:'approve',revision:2});
+ await reviewer('/bank/'+item.id,{action:'approve',revision:2,rights:'Original test fixture'});
  ids.push(item.id);
 }
-const full=await admin('/mocks',{action:'save',title:'Full simulation',marks:1,penalty:0.25,minutes:120,ids});
+const full=await admin('/mocks',{action:'save',title:'Full simulation',fullLength:true,marks:1,penalty:0.25,minutes:120,ids});
+if(!full.fullLength)throw Error('Full-length setting missing');
 await admin('/mocks/'+full.id,{action:'publish',revision:1});
 const server=createServer(handler(api)).listen(0,'127.0.0.1');
 await once(server,'listening');
@@ -124,7 +125,7 @@ async function journey(){
  async function act(name){
    if(name==='submit')await openGrid();
    else if(document.querySelector('#questions:popover-open'))await click('#questions .sheet-trigger');
-   await click('[data-do="'+name+'"]');
+   await click((name==='submit'?'#questions ':'')+'[data-do="'+name+'"]');
    if(name==='submit')await click('#finish[open] .btn:last-child');
  }
  async function check(selector){
@@ -141,8 +142,18 @@ async function journey(){
    (await find('[name=password]')).value='Practice-test-4321';
    await click('[type=submit]');
  }
+ const originalFetch=window.fetch;
+ if(innerWidth===320)window.fetch=(url,options)=>url==='/api/progress/today'
+   ?Promise.resolve(new Response('',{status:503})):originalFetch(url,options);
  await auth();
  await check('.workspace');
+ if(innerWidth===320){
+   await check('.testcard');
+   await find('.today-panel button:not([data-do])');
+   window.fetch=originalFetch;
+   await click('.today-panel button:not([data-do])');
+ }
+ await check('.today-metrics progress[max="10"]');
  if(innerWidth===390||innerWidth===1366){
    const card=Array.from(document.querySelectorAll('.testcard')).find(c=>c.querySelector('h3').textContent==='Full simulation');
    await click('[data-do=start][data-id="'+card.querySelector('[data-do=start]').dataset.id+'"]');
@@ -154,15 +165,57 @@ async function journey(){
      select.value=value;
      select.dispatchEvent(new Event('change'));
    }
-   filter('#jump-subject','3');
+   if(innerWidth===390){
+     await click('.filter-row button[data-value="3"]');
+     await find('.filter-row button[data-value="3"][aria-pressed=true]');
+   }else filter('#jump-subject','3');
    if(document.querySelectorAll('.num:not([hidden])').length!==30)throw Error('Subject filter');
    await click('.palette button:nth-child(120)');
    await find('.question[aria-label^="Question 120 of"]');
-   await click('.option[data-id="1"]');
+   async function rapidChange(last){
+     await find('nav:not([inert]) button');
+     const original=window.fetch;
+     let release;
+     const gate=new Promise(resolve=>release=resolve);
+     let blocked=false;
+     window.fetch=async(url,options)=>{
+       if(options?.method==='PUT'){
+         blocked=true;
+         await gate;
+       }
+       return original(url,options);
+     };
+     try{
+       await click('.option[data-id="0"]');
+       if(!blocked)throw Error('Expected a pending save');
+       await click(last);
+       if((document.querySelector('.option.selected')?.dataset.id??null)!==(last.includes('clear')?null:'1'))
+         throw Error('Latest edit missing during save');
+     }finally{
+       release();
+       window.fetch=original;
+     }
+   }
+   await rapidChange('.option[data-id="1"]');
+   await find('.option.selected[data-id="1"]');
    await find('.option.selected');
    await openGrid(); filter('#jump-subject','');
    filter('#jump-status','flag');
    await click('.num.review');
+   await find('.question[aria-label^="Question 1 of"]');
+   await rapidChange('[data-do=clear]');
+   await act('home');
+   await check('.workspace');
+   const nextStep=await find('.today-next');
+   if(!nextStep.textContent.includes('Full simulation'))throw Error('Resume priority missing');
+   await act('open');
+   await find('.question[aria-label^="Question 1 of"]');
+   if(document.querySelector('.option.selected'))throw Error('Clear lost on resume');
+   await openGrid();
+   filter('#jump-status','');
+   await click('.palette button:nth-child(120)');
+   await find('.option.selected[data-id="1"]');
+   await click('.palette button:first-child');
    await find('.question[aria-label^="Question 1 of"]');
    await act('answer');
    await find('.option.selected');
@@ -209,6 +262,12 @@ async function journey(){
  await find('[data-do=bookmark][aria-pressed=true]');
  await act('progress');
  await check('.overview');
+ await check('.subject-week');
+ await click('[data-id=focus]');
+ await check('.question');
+ if(!document.querySelector('.exam-top').textContent.includes('Topic practice'))throw Error('Focus drill missing');
+ await act('submit');
+ await check('.result-top');
  await act('home');
  await act('study');
  await check('.study');
@@ -217,6 +276,8 @@ async function journey(){
  await click('#daily-goal button');
  await find('.weekly-plan');
  if(!document.querySelector('.study .section-head').textContent.includes('/ 15'))throw Error('Daily target not updated');
+ await act('home');
+ await check('.today-metrics progress[max="15"]');
  for(const [action,target] of [['saved','[data-saved]'],['events','.events'],['reports','.bank'],['profile','.account']]){
    await act('home');
    await find('.workspace');
@@ -337,14 +398,49 @@ async function journey(){
    search.value='math fixture';
    search.dispatchEvent(new Event('input'));
    await find('[data-item]');
+   async function chooseQueue(mode){
+     const queue=await find('#queue');
+     queue.value=mode;
+     queue.dispatchEvent(new Event('change',{bubbles:true}));
+     await click('[data-bank=page]');
+     await find('[data-pick]:checked');
+   }
+   search.value='second copy';
+   await chooseQueue('submit');
+   await click('[data-bank=apply]');
+   await find('#decision:not(:empty)');
+   if(!document.querySelector('#decision').textContent.includes('1 updated'))throw Error('Bulk submission failed');
    await act('stats');
    await click('.admin-body [data-do=mocks]');
+   await click('[data-mock=new]');
+   await click('#constable');
+   await find('#pattern-counts');
+   if(!document.querySelector('#fill-pattern').disabled||document.querySelector('[name=minutes]').value!=='120')throw Error('Constable readiness');
+   await click('#constable');
+   const quota=await find('.quota-grid input');
+   quota.value='300';
+   quota.dispatchEvent(new Event('input',{bubbles:true}));
+   if(!document.querySelector('#plan-status').textContent.includes('needs')||
+      !document.querySelector('#generate').disabled)throw Error('Missing live quota warning');
+   await click('[data-mock=cancel]');
    await check('[data-select]');
    await click('[data-select]');
    await click('[data-select]:not(:checked)');
    await click('[data-mock=batch]');
    await find('[data-mock=unpublish]');
    if(!document.querySelector('#batch-result').textContent.includes('2 published'))throw Error('Batch result missing');
+   await act('logout');
+   await find('[data-mode=login]');
+   await auth('reviewer@example.org');
+   await act('bank');
+   await check('#queue');
+   await chooseQueue('approve');
+   await click('[data-bank=apply]');
+   if(!document.querySelector('#decision').textContent.includes('Complete'))throw Error('Missing rights accepted');
+   (await find('#batch-label textarea')).value='Original test fixture';
+   await click('[data-bank=apply]');
+   await find('#decision:not(:empty)');
+   if(!document.querySelector('#decision').textContent.includes('1 updated'))throw Error('Bulk approval failed');
    await act('logout');
    await find('[data-mode=login]');
  }

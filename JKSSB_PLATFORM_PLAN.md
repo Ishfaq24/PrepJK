@@ -91,4 +91,61 @@ Core domain: User, Exam, ExamPattern, Subject, Topic, Question, QuestionOption, 
 - Never mark a phase complete just because features exist: pass its gate first.
 
 ## Current execution status
+
+### Next milestone - Phase 3 completion and private beta readiness
+
+**In progress, 29 December 2026. Local implementation only.** A student should be able to take one verified JKSSB mock on a phone, recover after a connection loss, and trust the result. Phase 4 recruitment stays on hold until the release and content checks below pass. Use RELEASE_AUDIT.md for the full release criteria.
+
+#### 1. Establish a reproducible release candidate
+
+- [ ] Compare local main (953040d) with the build observed on Render (a3a03d5). Fetch and inspect their history, preserve uncommitted work and reconcile the Render origin and optional import changes before publishing. Keep seed scripts separate from startup.
+- [ ] Build from a clean checkout. Run npm ci, npm run release:check and the Docker startup check against isolated PostgreSQL. Rehearse migration, restart and restore. Compare attempt counts and historical scores. Check proxy handling and invitation-only registration.
+- [ ] Record the candidate commit, previous working build, schema compatibility and test evidence in RELEASE_AUDIT.md. Stop rollout on data loss, incorrect scores, cross-account access or sustained readiness failures.
+
+#### 2. Protect the mobile exam journey
+
+- [ ] Show saving, saved, offline and conflict states. Keep unconfirmed edits visible. Prevent stale acknowledgements from clearing newer edits. Explain which answers were scored if the deadline passes offline.
+- [ ] Test rapid replacement, clear, immediate submit, reload before acknowledgement, reconnect, two tabs, timeout and duplicate submit. Verify the displayed choice, persisted response, review and score agree. A second submit must return the same result.
+- [ ] On a physical phone and desktop in both themes, verify the swipeable shortcuts and filters, keyboard access, visible selection and no page overflow. After staging passes, repeat the aptitude case below on the deployed candidate with a designated test account.
+- [ ] Measure cold and warm startup separately. Compare /api/health and /api/ready with Render events and request logs. Test a delayed database connection and recovery. Show a retry option if dashboard loading fails after the client loads. Record hosting wake-up delays separately from confirmed crashes.
+
+#### 3. Prepare one exam for review
+
+- [ ] Choose the exam after aspirant interviews and verification against its official notice. Record the source URL, date, syllabus version, section counts, timing and marking rules. Treat imported papers as drafts.
+- [ ] Audit the existing bank and mock builder against that blueprint. Show shortages by topic and difficulty. Block publication on missing rights, independent approval, invalid keys, duplicate items or quota mismatches. Test rejection and successful publication.
+- [ ] Validate one sectional paper end to end before expanding to 500 independently reviewed questions, three full mocks and several sectionals. Rehearse reporting and correcting a defective question without altering historical scores.
+
+#### 4. Decide whether to open the private beta
+
+- [ ] Collect supervised feedback from at least ten aspirants. Record device, completion, confusing steps and unresolved issues. Assign support and incident owners and verify consent, withdrawal and retention procedures.
+- [ ] Extend the existing beta report in mvp/beta.mjs to separate deliberate submissions, automatic expiry and unknown historical outcomes. Test both database engines. Keep student-reported crashes separate from verified service errors.
+- [ ] Review engineering, mobile and content evidence together. With zero unresolved critical defects, invite a small cohort and review weekly against Phase 4 targets. Report counts alongside rates and use only eligible members for day-seven retention.
+
+**Deferred** Live payments, AI tutoring and additional exams remain outside this milestone. Reconciling the deployed and local builds remains a release blocker.
+
+#### Local progress, 29 December 2026
+
+- [x] Display save status, retry failed dashboard loads and recover newer edits after a lost acknowledgement. Tested stale versions and offline expiry locally.
+- [x] Change the optional beta import to create author-owned drafts only. Verified 480 drafts, zero published mocks and no duplicates on a second import in temporary SQLite. No production import performed.
+- [x] Record manual, expired and unknown outcomes in the beta report. Verified duplicate submissions and automatic expiry through the service on SQLite.
+- [x] Require a reviewer distinct from the author and a usage rights reference. Exclude undocumented approvals from new mock selections, readiness coverage and daily practice. Verify legacy re-review, draft refresh and publication locally.
+- [x] Show live shortages by subject, topic and difficulty using distinct questions across quotas. Persist the optional full-length practice setting and enforce 120 questions on save and publication. Local checks passed (125 tests, SQLite smoke, six browser widths and 480 load requests). Official exam blueprint verification remains open.
+- [x] Add an optional Constable (Armed/IRP/SDRF) practice preset for items 323 and 324 of notification 14/2025. [JKSSB Annexure A, 21 October 2026](https://jkssb.nic.in/Pdf/Syllabus_constable_ARMED_IRP_SDRF_21102026.pdf) lists 100 questions, 100 marks and 120 minutes. Enforce English 25, India GK/current affairs 25, J&K GK 10, numerical/reasoning 25 and computers 15. This is separate from generic 120-question practice.
+- [ ] Review topic fit and verify the penalty before claiming exam fidelity. Independently review the new GK items, especially dated facts, source permissions and syllabus fit.
+- [x] Added 25 India GK/current affairs and 10 J&K GK drafts with explanations and reference URLs. The optional import now creates 515 drafts. Temporary SQLite simulation matched all five quotas only after simulated approval. No live import or publication.
+- [x] Added bulk review queues for submission, approval and revision requests. Up to 20 selected questions share one decision and note. Each revision is checked and recorded separately. Local checks passed (128 tests, SQLite smoke, six browser widths including the 320 px staff workflow, 480 load requests). No live questions changed.
+- [x] Added seven-day subject comparisons and up to three personal topic drills from recent mistakes. Show limited evidence below five answers. Verified account isolation, resume and recovery after a correct retry. Local checks passed (129 tests, SQLite smoke, six browser widths, 480 load requests).
+- [x] Student dashboard shows the daily goal, streaks and seven-day accuracy. Prioritize open attempts, due reviews and topic practice. Summary failures allow retry without blocking tests. Local checks passed (130 tests, SQLite smoke, six browser widths, 480 load requests).
+- [x] Verified live recovery after repeated gateway errors and identified Render branch deploy/render-beta. Added and tested the local production origin fallback. See RELEASE_AUDIT.md.
+- [ ] Audit the four live 120-question beta mocks separately. Verify source evidence manually before inviting students.
+- [ ] Reconcile GitHub history, verify PostgreSQL and Docker, run physical-device and live checks and complete editorial and participant review. See RELEASE_AUDIT.md.
+
+### Beta blocker - Rapid answer changes fixed locally, live verification pending
+
+- [x] **29 December 2026** Fixed local autosave. Keep the beta gate open until live verification.
+- Reproduced twice on the live site on 29 December. In the aptitude sample, select "3 hours" on question 2 and immediately switch to "4 hours" before the first save finishes. The first choice can remain selected and be scored. Waiting for the save before changing the answer worked.
+- mvp/student.mjs now accepts edits during saves, sends the latest draft after the previous save returns and waits for synchronization before submission.
+- [x] Delayed-save browser regression passed at 390 and 1366 px. Verified rapid replacement and clearing, navigation, resume and final score (0.75 / 120) on the full simulation. All six browser layouts and 120 automated tests passed.
+- [ ] Repeat the original sequence on the live beta before closing this issue.
+
 28 December 2026. The local MVP includes versioned assessments, study planning, course enrollment, beta feedback, reporting and test-mode billing. Local release checks passed. External beta and commercial gates remain open. See RELEASE_AUDIT.md for evidence, limitations and the launch decision.

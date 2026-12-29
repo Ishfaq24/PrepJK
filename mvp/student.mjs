@@ -10,7 +10,7 @@ let active,timer,pending=false,dirty=false;
 const button=(action,label,id='',style='btn')=>
   `<button class="${style}" data-do="${action}" data-id="${id}">${label}</button>`;
 async function api(path,body,method=body?'POST':'GET'){
-  const r=await fetch('/api'+path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:method==='PUT'?AbortSignal.timeout(5000):undefined});
+  const r=await fetch('/api'+path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:method==='PUT'?AbortSignal.timeout(5000):path==='/dashboard'?AbortSignal.timeout(20000):undefined});
   if(r.status===401 && path!=='/login'){
     login();
     if(path==='/dashboard')return null;
@@ -50,8 +50,43 @@ function historyCards(items){
   <p>${h.waiting?'Results at '+new Date(h.deadline).toLocaleString():h.submittedAt===null?'Deadline '+new Date(h.deadline).toLocaleString():h.score+' / '+h.max+' marks · '+new Date(h.submittedAt).toLocaleString()}</p></div>
   ${button('open',h.submittedAt===null?'Resume':'Review',h.id)}</article>`).join('');
 }
+async function loadToday(panel,resumeTest){
+  try{
+    const response=await fetch('/api/progress/today',{signal:AbortSignal.timeout(12000)});
+    if(!response.ok)throw Error();
+    const {daily,target,streak,best,week,due,focus}=await response.json();
+    if(!panel.isConnected)return;
+    const done=daily.at(-1).count;
+    let next=button('practice','Choose a quiz','','btn outline');
+    if(resumeTest)next='<strong>Continue '+esc(resumeTest.title)+'</strong> &middot; Your timer is running.';
+    else if(due)next=button('practice','Review due questions ('+due+')');
+    else if(focus)next='<p>'+esc(focus.subject)+' &middot; '+focus.wrong+' of '+focus.answered+' incorrect'+
+      (focus.answered<5?' &middot; Limited evidence':'')+'</p><button class="btn" data-do="drill" data-id="focus" data-focus="'+
+      esc(focus.key).replaceAll('"','&quot;')+'">Practise '+esc(focus.topic)+' ('+focus.count+' min)</button><small>Graded practice &middot; +1 correct, -0.25 wrong</small>';
+    else if(done>=target)next=button('progress','Review your progress','','btn outline');
+    panel.innerHTML=`<div class="section-head"><h2>Today</h2>${button('study','Edit goal','','btn outline')}</div>
+      <div class="today-metrics">
+        <div><span>Daily goal</span><b>${done} / ${target}</b><progress aria-label="Daily goal" value="${Math.min(done,target)}" max="${target}"></progress>
+        <small>${done>=target?'Goal reached':(target-done)+' more distinct questions'} &middot; Resets at midnight IST</small></div>
+        <div><span>Streak</span><b>${streak} ${streak===1?'day':'days'}</b><small>Best &middot; ${best} ${best===1?'day':'days'}</small></div>
+        <div><span>7-day accuracy</span><b>${week.answered?week.accuracy+'%':'&mdash;'}</b><small>${week.answered?week.correct+' of '+week.answered+' correct':'No answers yet'}</small></div>
+      </div><div class="today-next"><h3>Up next</h3>${next}</div>`;
+  }catch{
+    if(!panel.isConnected)return;
+    panel.innerHTML='<p>Today’s summary is unavailable. Your tests are still below.</p><button class="btn outline">Retry summary</button>';
+    panel.querySelector('button').onclick=()=>{
+      panel.textContent='Loading your summary…';
+      loadToday(panel,resumeTest);
+    };
+  }
+}
 async function home(afterAuth=false){
-  const d=await api('/dashboard');
+  let d;
+  try{d=await api('/dashboard');}
+  catch(error){
+    error.dashboard=true;
+    throw error;
+  }
   if(!d){
     if(afterAuth)throw new Error('Sign-in session unavailable. Allow cookies for this site and sign in again.');
     return;
@@ -68,6 +103,7 @@ async function home(afterAuth=false){
   const ongoing=d.history.length-finished.length;
   view.innerHTML=`<div class="workspace"><aside class="desk card"><strong>${esc(d.name||d.email)}</strong><small>${esc(d.role)}</small>
   ${d.target?`<p>Target exam · ${esc(d.target)}</p>`:''}
+  <div class="desk-links" role="group" aria-label="Dashboard shortcuts">
   ${d.role==='student'?button('notifications','Notifications'+(d.unread?' ('+d.unread+')':'')):d.role==='admin'?button('notifications','Announcements'):''}
   ${['admin','student'].includes(d.role)?button('courses',d.role==='admin'?'Manage courses':'Test series'):''}
   ${['admin','student'].includes(d.role)?button('billing',d.role==='admin'?'Commercial dashboard':'Plans and receipts'):''}
@@ -85,15 +121,16 @@ async function home(afterAuth=false){
   ${button('saved','Bookmarks','','btn outline')}
   ${['author','reviewer','admin'].includes(d.role)?button('bank','Question bank'):''}
   ${d.role==='admin'?button('exams','Manage exams')+button('mocks','Manage mocks'):''}
-  </aside><div class="practice">
+  </div></aside><div class="practice">
   <section class="summit"><small>JKSSB PREPARATION</small><h1>My practice</h1>
-  ${resumeTest?button('open','Resume test',resumeTest.id):nextTest?button('start','Start '+esc(nextTest.title),nextTest.id+':'+nextTest.revision):''}
+  ${resumeTest?button('open','Resume test',resumeTest.id):nextTest&&(!d.total||d.role!=='student')?button('start','Start '+esc(nextTest.title),nextTest.id+':'+nextTest.revision):''}
   <div class="totals"><span><b>${d.tests.length}</b> Available</span><span><b>${ongoing}</b> In progress</span><span><b>${d.total-ongoing}</b> Completed</span></div>
   <svg viewBox="0 0 400 200" aria-hidden="true"><circle cx="292" cy="68" r="43" fill="#e8d99b"/>
   <path fill="#548d83" d="M0 200L130 72 168 103 243 14 400 181V200Z"/>
   <path fill="#e2f3e9" d="M184 84L243 14 307 82 262 56 249 68 234 44 219 68 215 59Z"/>
   <path fill="#28625f" d="M0 200L119 124 157 138 210 106 256 134 350 64 400 101V200Z"/>
   <path fill="#113e40" d="M0 200L137 157 197 170 331 118 400 150V200Z"/></svg></section>
+  ${d.role==='student'?'<section class="card spaced today-panel" aria-label="Daily summary">Loading your summary…</section>':''}
   ${d.role==='student'&&!d.total?`<section class="card spaced"><h2>Start your first practice session</h2>
   <p>Set a target exam in My profile, then choose a timed test below. Answers save as you go. The timer continues if you leave. After submission, review mistakes and check your study plan.</p>
   <div class="actions">${button('profile','Set target exam')}${button('study','View study plan','','btn outline')}</div></section>`:''}
@@ -108,6 +145,8 @@ async function home(afterAuth=false){
   ${t.exam?`<details><summary>${esc(t.exam.name)} · Syllabus v${t.exam.revision}</summary>${t.exam.subjects.map(s=>`<p><b>${esc(s.name)}</b> · ${esc(s.topics.join(', '))}</p>`).join('')}</details>`:''}
   <p>${t.count} questions · ${t.minutes} min</p><p>+${t.marks} correct / −${t.penalty} incorrect</p>
   ${button('start','Start timed test',t.id+':'+t.revision)}</article>`).join('')}</div></div></div>`;
+  const panel=view.querySelector('.today-panel');
+  if(panel?.isConnected)loadToday(panel,resumeTest);
   if(d.next){
     const older=view.querySelector('#older'),list=view.querySelector('#attempt-list');
     const seen=new Set(d.history.map(h=>h.id));
@@ -125,7 +164,39 @@ async function home(afterAuth=false){
     filter.onchange=()=>{
       for(const card of view.querySelectorAll('[data-exam]'))card.hidden=!!filter.value&&card.dataset.exam!==filter.value;
     };
+    filterRow(filter,'Filter by exam');
   }
+}
+function filterRow(select,name){
+  if(!select?.options)return;
+  const row=document.createElement('div');
+  row.className='filter-row';
+  row.setAttribute('role','group');
+  row.setAttribute('aria-label',name);
+  select.parentElement.classList.add('desktop-filter');
+  select.parentElement.after(row);
+  for(const option of select.options){
+    const chip=document.createElement('button');
+    chip.type='button';
+    chip.textContent=option.textContent;
+    chip.dataset.value=option.value;
+    chip.onclick=()=>{
+      select.value=option.value;
+      select.dispatchEvent(new Event('change'));
+      chip.scrollIntoView({block:'nearest',inline:'nearest'});
+    };
+    row.append(chip);
+  }
+  function sync(){
+    for(const chip of row.children)
+      chip.setAttribute('aria-pressed',String(chip.dataset.value===select.value));
+  }
+  select.addEventListener('change',sync);
+  sync();
+  row.closest('#questions')?.addEventListener('toggle',()=>{
+    const selected=row.querySelector('[aria-pressed=true]');
+    if(selected)row.scrollLeft=selected.offsetLeft-8;
+  });
 }
 function confirmSubmission(a){
   const answered=Object.keys(a.responses).length;
@@ -194,7 +265,7 @@ function display(a,local=false){
   if(paletteState.id!==a.id)paletteState={id:a.id,subject:'',status:''};
   const subjects=[...new Set(a.questions.map(item=>item.subject))];
   const q=a.questions[a.index];
-  view.innerHTML=`<div class="exam-top"><h2>${esc(a.title)}</h2><strong class="timer"></strong></div>
+  view.innerHTML=`<div class="exam-top"><h2>${esc(a.title)}<small class="save-status" role="status">${local?"Saving…":"Saved"}</small></h2><strong class="timer"></strong></div>
   <div class="exam-grid"><article class="card question" tabindex="-1" aria-label="Question ${a.index+1} of ${a.questions.length}"><progress aria-label="Questions answered" max="${a.questions.length}" value="${Object.keys(a.responses).length}"></progress><p>Question ${a.index+1} of ${a.questions.length} &middot; ${esc(q.subject)}</p>${renderContext(q)}<h2>${esc(q.prompt)}</h2>
   ${q.options.map((o,i)=>button('answer',esc(o),i,'option'+(a.responses[q.id]===i?' selected':''))).join('')}
   <div class="qactions">${button('clear','Clear','','btn outline')}${button('mark',a.review.includes(q.id)?'Unmark':'Mark for review','','btn secondary')}
@@ -251,10 +322,12 @@ function display(a,local=false){
       }
     };
     subject.onchange();
+    filterRow(subject,'Subject');
+    filterRow(status,'Answer status');
   }
   if(!local){expires=performance.now()+a.deadline-a.now;retryAt=0;}
   dirty=local;
-  function tick(){
+  function tick(initial=false){
     const s=Math.max(0,Math.ceil((expires-performance.now())/1000));
     view.querySelector('.timer').textContent=Math.floor(s/60)+':'+String(s%60).padStart(2,'0');
     const clock=view.querySelector('.timer');
@@ -262,7 +335,7 @@ function display(a,local=false){
     clock.classList?.toggle('urgent',s<=300);
     if(!s)document.querySelector('#finish')?.close?.('expired');
     if(!s)view.querySelector('.exam-grid').inert=true;
-    if(!pending&&Date.now()>=retryAt){
+    if(!initial&&!pending&&Date.now()>=retryAt){
       if(dirty&&!conflict)run(save);
       else if(!s){
         retryAt=Date.now()+5000;
@@ -271,7 +344,7 @@ function display(a,local=false){
     }
   }
   timer=setInterval(tick,1000);
-  tick();
+  tick(true);
 }
 function warning(text){
   notice.hidden=false;
@@ -296,11 +369,17 @@ async function resume(id){
     warning('The local draft was unreadable. Showing the server copy.');
     return;
   }
+  remote.inFlight=draft.inFlight;
   Object.assign(remote,edits(draft));
   display(remote,true);
   await save();
 }
+function saveStatus(message){
+  const label=view.querySelector('.save-status');
+  if(label)label.textContent=message;
+}
 function offlineNotice(stored){
+  saveStatus(globalThis.navigator?.onLine===false?'Offline · Unsynced':'Waiting to sync');
   const text=expires<=performance.now()
     ?'Time is up. Waiting for the server result. Unconfirmed answers may be excluded.'
     :(stored?'Changes saved in this tab.':'Changes in memory only. Do not reload.')+
@@ -308,25 +387,63 @@ function offlineNotice(stored){
   warning(text);
   notice.insertAdjacentHTML('beforeend',button('retry','Retry now'));
 }
+let saving=false,saveAgain=false,submitRequested=false;
+function edit(action,id){
+  const a=active,q=a.questions[a.index];
+  if(action==='answer')a.responses[q.id]=Number(id);
+  if(action==='clear')delete a.responses[q.id];
+  if(action==='jump')a.index=Number(id);
+  if(action==='mark')a.review=a.review.includes(q.id)?a.review.filter(x=>x!==q.id):[...a.review,q.id];
+  display(a,true);
+  if(action==='jump'){
+    view.scrollIntoView?.({behavior:'instant'});
+    view.querySelector('.question')?.focus?.({preventScroll:true});
+  }else{
+    view.querySelector('[data-do="'+action+'"][data-id="'+id+'"]')?.focus?.({preventScroll:true});
+  }
+}
 async function save(){
   const a=active;
-  const stored=queue.stage(a);
+  saving=true;
+  saveStatus('Saving…');
+  view.inert=false;
   dirty=true;
-  retryAt=Date.now()+5000;
-  let remote;
   try{
-    if(globalThis.navigator?.onLine===false)throw new Error('Offline');
-    remote=await synchronize(api,a.id,edits(a));
+    do{
+      saveAgain=false;
+      const draft=structuredClone(edits(a));
+      a.inFlight??=draft;
+      queue.stage(a,a.inFlight);
+      if(globalThis.navigator?.onLine===false)throw new Error('Offline');
+      // Keep the request immutable for conflict checks while the student edits.
+      const remote=await synchronize(api,a.id,draft,a.inFlight);
+      if(remote.result||remote.waiting)return accept(remote,a);
+      delete a.inFlight;
+      a.seq=remote.seq;
+    }while(saveAgain);
+    queue.clear(a.id);
+    saveStatus('Saved');
+    dirty=false;
+    conflict=false;
+    retryAt=0;
   }catch(error){
     if(!active)throw error;
-    display(a,true);
     retryAt=Date.now()+5000;
     conflict=error.status>=400&&error.status<500;
-    if(conflict)throw error;
-    offlineNotice(stored);
-    return;
+    if(conflict){
+      saveStatus(error.status===409?'Conflict · Not saved':'Save failed');
+      throw error;
+    }
+    offlineNotice(queue.stage(a,a.inFlight));
+  }finally{
+    saving=false;
   }
-  accept(remote,a);
+}
+async function submit(){
+  if(dirty)await save();
+  const a=active;
+  if(a&&!dirty&&await confirmSubmission(a))
+    display(await api('/attempts/'+a.id+'/submit',{seq:a.seq}));
 }
 globalThis.addEventListener?.('online',()=>{
   if(active&&dirty&&!pending&&!conflict)run(save);
@@ -334,6 +451,7 @@ globalThis.addEventListener?.('online',()=>{
 async function run(fn){
   if(pending)return;
   const previous=view.firstElementChild;
+  const wasActive=active;
   const focused=document.activeElement;
   const current=view.querySelector('.num.current')?.dataset?.id;
   pending=true;
@@ -347,12 +465,18 @@ async function run(fn){
     if(dirty&&active){
       notice.append('Save unconfirmed. ');
       notice.insertAdjacentHTML('beforeend',button('retry','Retry save')+button('reload','Reload server copy','','btn outline'));
+    }else if(e.dashboard){
+      notice.textContent='Could not load your tests. Check your connection and try again. ';
+      notice.insertAdjacentHTML('beforeend',button('home','Retry'));
     }else if(!nav.hidden)notice.insertAdjacentHTML('beforeend',button('home','Return to my tests'));
   }finally{
     pending=false;
     view.inert=false;
     nav.inert=false;
-    if(previous!==view.firstElementChild){
+    if(submitRequested){
+      submitRequested=false;
+      if(active&&!dirty)run(submit);
+    }else if(previous!==view.firstElementChild&&active!==wasActive){
       const question=view.querySelector('.question');
       if(question && current!==undefined && current===view.querySelector('.num.current')?.dataset?.id){
         const action=focused?.dataset.do;
@@ -403,15 +527,27 @@ document.addEventListener('click',e=>{
     }
     return;
   }
-  if(dirty&&!['retry','reload'].includes(action)){
-    if(conflict||!['answer','clear','jump','mark','submit'].includes(action))return;
-    if(action==='submit')return run(async()=>{
-      await save();
-      if(dirty||!active)return;
-      if(await confirmSubmission(active))
-        display(await api('/attempts/'+active.id+'/submit',{seq:active.seq}));
-    });
+  if(active&&['answer','clear','jump','mark','submit'].includes(action)){
+    if(conflict||performance.now()>=expires)return;
+    if(action==='submit'){
+      if(saving)submitRequested=true;
+      else run(submit);
+      return;
+    }
+    if(saving){
+      edit(action,id);
+      queue.stage(active,active.inFlight);
+      saveAgain=true;
+      return;
+    }
+    if(pending)return;
+    const offline=dirty;
+    edit(action,id);
+    if(offline)offlineNotice(queue.stage(active,active.inFlight));
+    else run(save);
+    return;
   }
+  if(dirty&&!['retry','reload'].includes(action))return;
   run(async()=>{
     if(action==='ranking'){
       const data=await api('/rankings/'+id);
@@ -436,7 +572,7 @@ document.addEventListener('click',e=>{
       return practiceScreen(view,api);
     }
     if(action==='drill'){
-      const entry=await api('/practice',{mode:id});
+      const entry=await api('/practice',{mode:id,focus:b.dataset.focus});
       return resume(entry.id);
     }
     if(action==='events'){
@@ -519,23 +655,6 @@ document.addEventListener('click',e=>{
       throw new Error('Local changes retained.');
     }
     if(action==='retry')return save();
-    const a=active,q=a.questions[a.index];
-    if(action==='submit'){
-      if(await confirmSubmission(a))
-        display(await api('/attempts/'+a.id+'/submit',{seq:a.seq}));
-      return;
-    }
-    if(action==='answer')a.responses[q.id]=Number(id);
-    if(action==='clear')delete a.responses[q.id];
-    if(action==='jump')a.index=Number(id);
-    if(action==='mark')a.review=a.review.includes(q.id)?a.review.filter(x=>x!==q.id):[...a.review,q.id];
-    if(dirty){
-      const stored=queue.stage(a);
-      display(a,true);
-      offlineNotice(stored);
-      return;
-    }
-    await save();
   });
 });
 run(home);
