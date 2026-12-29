@@ -1,4 +1,5 @@
-import {identity,levels,coverage,generate,topicKey,distribution,matchesPlan} from './planner.mjs';
+import {identity,levels,coverage,generate,allocate,topicKey,distribution,matchesPlan} from './planner.mjs';
+import {constable,constablePlan,matchesConstable} from './planner.mjs';
 import {renderContext} from './formats.mjs';
 export async function publishDrafts(api,drafts){
   const published=[],failed=[];
@@ -26,13 +27,20 @@ export async function openMocks(view,api,run,esc){
     const key=text=>text.normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase();
     const missingExam=mock?.exam&&!exams.some(e=>e.id===mock.exam.id);
     const selectedExam=()=>exams.find(e=>e.id===form.elements.examId.value);
-    const approved=items.filter(item=>item.status==='approved');
+    const approved=items.filter(item=>item.eligible);
     const selected=new Set(mock?.questions.map(q=>q.id));
     const choices=new Map(approved.map(item=>[item.id,item.question]));
     const order=[...new Set([...selected,...choices.keys()])].filter(id=>choices.has(id));
     view.innerHTML=`<section class="bank"><form class="card">
       <span class="tag">Draft</span><h1>${mock?'Edit mock':'New mock'}</h1>
       <label>Test title<textarea name="title" rows="1" maxlength="120" required>${esc(mock?.title??'')}</textarea></label>
+      <label><input type="checkbox" id="constable" ${mock?.pattern===constable.id?'checked':''}> ${constable.name} practice</label>
+      <div id="pattern-info" hidden>
+        <p>100 questions in 120 minutes. <a href="${constable.source}" target="_blank" rel="noopener">JKSSB syllabus, 21 October 2026 (items 323 and 324)</a></p>
+        <p>Section counts only. Check topic coverage before publishing. The penalty is an editable practice setting.</p>
+        <div role="status" id="pattern-counts"></div>
+        <button type="button" class="btn" id="fill-pattern">Generate Constable mock</button>
+      </div>
       <label>Exam and syllabus <select name="examId">
       ${missingExam?'<option value="missing" selected disabled>Choose a replacement exam</option>':''}
       <option value="">General practice</option>
@@ -44,14 +52,15 @@ export async function openMocks(view,api,run,esc){
         <label>Marks per correct answer <input name="marks" type="number" required min="0.01" max="100" step="0.01" value="${mock?.marks??1}"></label>
         <label>Penalty per wrong answer <input name="penalty" type="number" required min="0" max="100" step="0.01" value="${mock?.penalty??0.25}"></label>
       </div>
-      <label><input type="checkbox" id="full-length"> Full-length practice (require 120 questions)</label>
+      <label><input type="checkbox" id="full-length" ${mock?.fullLength?'checked':''}> Full-length practice (require 120 questions)</label>
       <p>Starts with 120 minutes, +1 correct and -0.25 wrong. Adjust for your exam.</p>
-      <h2>Question distribution</h2>
+      <div id="custom-plan"><h2>Question distribution</h2>
       <p>Enter the number to select for each difficulty. Numbers after the slash show available questions. Leave a field blank for zero.</p>
       <div class="quota-grid"></div>
+      <div id="plan-status" role="status"></div>
       <div class="actions"><button type="button" class="btn" id="generate">Generate selection</button>
       <button type="button" class="btn outline" id="manual">Use manual selection</button></div>
-      <p role="alert" id="shortage" hidden></p>
+      </div><p role="alert" id="shortage" hidden></p>
       <div class="coverage" aria-live="polite"></div>
       <h2>Approved questions</h2>
       ${[...selected].some(id=>!choices.has(id))?'<p class="notice">Some questions are no longer approved. Saving will remove them from this draft.</p>':''}
@@ -87,7 +96,35 @@ export async function openMocks(view,api,run,esc){
       });
     }
     const full=form.querySelector('#full-length');
+    const preset=form.querySelector('#constable');
+    const info=form.querySelector('#pattern-info');
+    const fill=form.querySelector('#fill-pattern');
+    const availability=constablePlan(approved);
+    info.querySelector('#pattern-counts').innerHTML=constable.sections.map(([subject,count])=>{
+      const missing=availability.shortages.find(row=>row.subject===subject)?.missing??0;
+      return '<p>'+esc(subject)+' &mdash; '+(count-missing)+' / '+count+(missing?' (need '+missing+' more)':'')+'</p>';
+    }).join('');
+    fill.disabled=availability.shortages.length>0;
+    fill.onclick=()=>{
+      const ids=new Set(constablePlan(approved,Math.random).ids);
+      for(const box of boxes)box.checked=ids.has(box.value);
+      form.oninput();
+    };
     form.oninput=event=>{
+      const patterned=preset.checked;
+      info.hidden=!patterned;
+      full.disabled=form.elements.examId.disabled=patterned;
+      form.elements.minutes.readOnly=form.elements.marks.readOnly=patterned;
+      if(patterned&&(!event||event.target===preset)){
+        full.checked=false;
+        form.elements.examId.value='';
+        form.elements.minutes.value=120;
+        form.elements.marks.value=1;
+        if(!form.elements.namedItem('title').value)form.elements.namedItem('title').value=constable.name+' practice';
+        automatic=false;
+        buildGrid();
+      }
+      form.querySelector('#custom-plan').hidden=patterned;
       if(event?.target===full&&full.checked){
         form.elements.minutes.value=120;
         form.elements.marks.value=1;
@@ -114,6 +151,19 @@ export async function openMocks(view,api,run,esc){
       const targets=plan.reduce((sum,p)=>sum+p.count,0);
       const repeats=count-new Set(picked.map(identity)).size;
       const satisfied=!automatic||(count>0&&matchesPlan(plan,picked));
+      const status=form.querySelector('#plan-status');
+      const issues=[];
+      if(patterned&&!matchesConstable(picked))issues.push('Selection must match all five Constable section counts.');
+      if(full.checked&&automatic&&targets!==120)issues.push('Set quotas totalling 120 questions. Current total is '+targets+'.');
+      if(automatic){
+        try{
+          const {shortages}=allocate(approved,exam,plan);
+          for(const row of shortages)issues.push(row.subject+' / '+row.topic+' ('+row.difficulty+') needs '+row.missing+' more. '+row.available+' of '+row.count+' unique questions available.');
+        }catch(error){issues.push(error.message);}
+      }
+      status.innerHTML=issues.length?'<div class="notice">'+issues.map(s=>'<p>'+esc(s)+'</p>').join('')+'</div>':
+        automatic?'<p>'+targets+' unique questions available for this plan.</p>':'';
+      form.querySelector('#generate').disabled=issues.length>0;
       const covered=new Set(picked.map(topicKey));
       const gaps=topics.filter(t=>!covered.has(topicKey(t)));
       const counts=distribution(picked);
@@ -125,7 +175,7 @@ export async function openMocks(view,api,run,esc){
       form.querySelector('output').textContent=eligible+' eligible · '+count+' selected · '+(Number.isFinite(total)?total:0)+' marks';
       if(full.checked)form.querySelector('output').textContent+=' | '+count+' / 120 required';
       if(repeats)form.querySelector('output').textContent+=' | Remove '+repeats+' repeated question(s) with matching prompt and context.';
-      save.disabled=repeats>0||(full.checked&&count!==120)||!satisfied||count===0||count>300||form.elements.examId.value==='missing';
+      save.disabled=issues.length>0||repeats>0||(full.checked&&count!==120)||!satisfied||count===0||count>300||form.elements.examId.value==='missing';
     };
     form.querySelector('#generate').onclick=()=>{
       automatic=true;
@@ -151,8 +201,8 @@ export async function openMocks(view,api,run,esc){
       if(save.disabled)return;
       const data=new FormData(form);
       run(async()=>{
-        await api(mock?'/mocks/'+mock.id:'/mocks',{action:'save',revision:mock?.revision,
-          plan:automatic?readPlan():null,examId:data.get('examId'),examRevision:selectedExam()?.revision,title:data.get('title'),minutes:Number(data.get('minutes')),marks:Number(data.get('marks')),
+        await api(mock?'/mocks/'+mock.id:'/mocks',{action:'save',revision:mock?.revision,fullLength:full.checked,
+          pattern:preset.checked?constable.id:null,plan:automatic?readPlan():null,examId:data.get('examId'),examRevision:selectedExam()?.revision,title:data.get('title'),minutes:Number(data.get('minutes')),marks:Number(data.get('marks')),
           penalty:Number(data.get('penalty')),ids:data.getAll('ids')});
         await refresh();
       });
@@ -168,7 +218,7 @@ export async function openMocks(view,api,run,esc){
       ${m.status==='draft'&&!m.correctionCount?`<label><input type="checkbox" data-select> Select ${esc(m.title)} for publication</label>`:''}
       <span class="tag">${m.status} · v${m.revision}</span><h2>${esc(m.title)}</h2>
       ${m.correctionCount?`<p class="notice">${m.correctionCount} question(s) have approved corrections. ${m.status==='published'?'Unpublish this version, then edit, save and republish to use the new keys.':'Edit and save this draft to apply the latest keys.'}</p>`:''}
-      <p>${m.exam?esc(m.exam.name)+' · Syllabus v'+m.exam.revision:'General practice'}</p>
+      <p>${m.pattern===constable.id?constable.name:m.exam?esc(m.exam.name)+' · Syllabus v'+m.exam.revision:'General practice'}</p>
       <p>${m.questions.length} questions · ${m.minutes} min · +${m.marks} correct · −${m.penalty} wrong</p>
       ${m.plan?`<details><summary>Saved distribution</summary>${m.plan.map(p=>`<p>${esc(p.subject)} / ${esc(p.topic)} · ${p.difficulty} × ${p.count}</p>`).join('')}</details>`:''}
       <details><summary>Preview questions and answers</summary><ol>${m.questions.map(q=>`<li>${renderContext(q)}${esc(q.prompt)}<br><strong>${esc(q.options[q.correct])}</strong></li>`).join('')}</ol></details>

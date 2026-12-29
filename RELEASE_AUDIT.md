@@ -36,3 +36,21 @@ Reproduce automated checks with npm run release:check. The load run shares one p
 ## Stop and recovery criteria
 
 Pause rollout for incorrect scores, unrecoverable submitted answers, cross-account access, early results, incorrect pass grants, unexpected database changes or sustained readiness failures. Stop new writes if data integrity is in doubt. Preserve evidence without exposing credentials. Verify schema compatibility before starting a previous build. Restore to a separate database and reconcile intervening writes before switching traffic. Follow README.md for operational steps.
+
+## 29 December 2026 - Local beta readiness work
+
+Local base 953040d with uncommitted changes. Render previously showed a3a03d5. Git fetch failed DNS resolution and the GitHub comparison returned 404. Docker CLI unavailable. No clean install, staging verification, production deployment or data changes performed.
+
+Local release check passed with installed dependencies, SQLite smoke, six browser widths (320, 390, 768, 844, 1024, 1366) and 480 local load requests. Final test run passed 123 tests. Browser emulation does not establish physical device behavior.
+
+For isolated editorial staging only, set SQLITE_FILE to a disposable database with an existing author, then run npm run seed:beta -- --sqlite --author=USER_ID using that author's ID. Without --sqlite the command targets DATABASE_URL. It inserts question drafts only. It does not withdraw previously published content. Audit existing live questions separately before invitations.
+
+## 29 December 2026 - Render incident and candidate audit
+
+Hold beta expansion. Render tracks deploy/render-beta at a3a03d5. GitHub main at 17b958d has the same tree and a successful prior release workflow. Local base 953040d matches the main blobs for server, service, student UI and lockfile. Full history reconciliation remains open. Do not overwrite remote history.
+
+The home page, health and readiness returned repeated gateway 502s (example request a71ac8db0fd6301d-DEL). Render subsequently showed a wake-up screen at 23:45 IST. Logs showed zero rows inserted by the startup importer, four 120-question mocks and a listener on port 10000. Health returned ok, readiness returned ready and the student catalogue loaded. No manual restart. The initial 502 cause remains unconfirmed.
+
+The current live catalogue includes four generated beta mocks. Verify independent review and rights before further invitations. Changing the startup command will not withdraw existing publications. Keep import separate from startup and disable SEED_BETA before reverting to any build that honors it.
+
+Local settings now accept a validated RENDER_EXTERNAL_URL in production when PUBLIC_ORIGIN is unset. Synthetic preflight passed. Local release checks passed with installed dependencies (131 tests, SQLite smoke, six widths, 480 load requests). Registry DNS and missing cached dependencies blocked isolated npm ci. Docker and PostgreSQL staging remain unverified for this candidate. Use a branch based on verified remote history and run CI before deploying. Confirm the Render branch, check rollout and rollback, then verify rapid answer changes on a designated test account.

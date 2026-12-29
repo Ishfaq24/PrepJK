@@ -9,7 +9,9 @@ function requireValue(ok,status,message){
 export async function beta(db,user,method,body,now){
   if(user.role==='admin'&&method==='GET'){
     const score=db.dialect==='postgres'?"a.state::jsonb->>'submittedAt'":"json_extract(a.state,'$.submittedAt')";
-    const rows=await db.all(`SELECT b.owner,b.joined,b.interest,b.issue,a.started,${score} AS submitted
+    const reason=db.dialect==='postgres'?"a.state::jsonb->>'finishReason'":"json_extract(a.state,'$.finishReason')";
+    const outcomes={manual:0,expired:0,unknown:0};
+    const rows=await db.all(`SELECT b.owner,b.joined,b.interest,b.issue,a.started,${score} AS submitted,${reason} AS reason
       FROM beta_members b JOIN users u ON b.owner=u.id
       LEFT JOIN attempts a ON a.owner=b.owner AND a.started>=b.joined
       WHERE u.role='student'`);
@@ -22,12 +24,16 @@ export async function beta(db,user,method,body,now){
       member.active=true;
       if(indiaDay(row.started)-indiaDay(row.joined)===7)member.returned=true;
       started++;
-      if(row.submitted!=null)completed++;
+      if(row.submitted!=null){
+        completed++;
+        const key=['manual','expired'].includes(row.reason)?row.reason:'unknown';
+        outcomes[key]++;
+      }
     }
     const people=[...members.values()];
     const eligible=people.filter(p=>indiaDay(now)-indiaDay(p.joined)>7);
     const tally=(keys,key)=>Object.fromEntries(keys.map(k=>[k,people.filter(p=>p[key]===k).length]));
-    return {members:people.length,activated:people.filter(p=>p.active).length,started,completed,
+    return {members:people.length,activated:people.filter(p=>p.active).length,started,completed,outcomes,
       eligible:eligible.length,returned:eligible.filter(p=>p.returned).length,
       interests:tally([...interests,'unanswered'],'interest'),issues:tally([...issues,'unanswered'],'issue')};
   }

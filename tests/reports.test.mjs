@@ -70,7 +70,7 @@ test('custom question correction creates an auditable revision without changing 
   const draft=await admin('/bank',{question:{subject:'Math',topic:'Addition',prompt:'1 + 1?',options:['2','3','4','5'],correct:1,source:'Test',explanation:'Incorrect fixture'}});
   const bank='/bank/'+draft.id;
   await admin(bank,{action:'submit',revision:1});
-  await reviewer(bank,{action:'approve',revision:2});
+  await reviewer(bank,{action:'approve',revision:2,rights:'Original test fixture'});
   const mock=await admin('/mocks',{action:'save',title:'Math',ids:[draft.id],marks:1,minutes:5,penalty:0});
   await admin('/mocks/'+mock.id,{action:'publish',revision:1});
   const a=await student('/attempts',{testId:mock.id,revision:2});

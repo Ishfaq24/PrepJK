@@ -26,17 +26,18 @@ function address(value){
 
 export function settings(env){
  const production=env.NODE_ENV==='production';
+ const publicOrigin=env.PUBLIC_ORIGIN||(production?env.RENDER_EXTERNAL_URL:undefined);
  const port=Number(env.PORT||3100);
  const host=env.HOST||'127.0.0.1';
  if(!Number.isInteger(port)||port<1||port>65535)throw Error('Invalid PORT');
  if(!['127.0.0.1','0.0.0.0'].includes(host))throw Error('Invalid HOST');
- if((production||host==='0.0.0.0')&&(!env.PUBLIC_ORIGIN||!env.DATABASE_URL?.trim()))
+ if((production||host==='0.0.0.0')&&(!publicOrigin||!env.DATABASE_URL?.trim()))
    throw Error('Production and external binding require PUBLIC_ORIGIN and DATABASE_URL');
- validateOrigin(env.PUBLIC_ORIGIN);
+ validateOrigin(publicOrigin);
  const trustedProxy=env.TRUSTED_PROXY_IP||'';
- if(trustedProxy&&(!address(trustedProxy)||!env.PUBLIC_ORIGIN))
+ if(trustedProxy&&(!address(trustedProxy)||!publicOrigin))
    throw Error('TRUSTED_PROXY_IP requires a single IP address and an HTTPS PUBLIC_ORIGIN.');
- return {port,host,production,publicOrigin:env.PUBLIC_ORIGIN,trustedProxy};
+ return {port,host,production,publicOrigin,trustedProxy};
 }
 
 const monitoredRoutes=new Set(['health','ready','login','register','reset','logout','logout-all',

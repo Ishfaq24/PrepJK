@@ -18,12 +18,12 @@ async function setup(t){
   async function approve(prompt){
     const q=await admin('/bank',{question:{...question,prompt}});
     await admin('/bank/'+q.id,{action:'submit',revision:1});
-    await reviewer('/bank/'+q.id,{action:'approve',revision:2});
+    await reviewer('/bank/'+q.id,{action:'approve',revision:2,rights:'Original test fixture'});
     return q.id;
   }
   const id=await approve(question.prompt);
   const draft={action:'save',title:'Arithmetic',marks:2,penalty:0.5,minutes:7,ids:[id]};
-  return {admin,reviewer,student,draft,question,approve};
+  return {db,admin,reviewer,student,draft,question,approve};
 }
 
 test('only admins can compose mocks and publication checks approval again',async t=>{
@@ -140,7 +140,7 @@ test('scheduled competitions enforce shared timing, hidden results, unique entri
   const a=await account('a'),b=await account('b'),c=await account('c');
   const q=await admin('/bank',{question:{subject:'Math',topic:'Sum',prompt:'1+1?',options:['2','1','3','4'],correct:0,explanation:'Private explanation',source:'Fixture'}});
   await admin('/bank/'+q.id,{action:'submit',revision:1});
-  await reviewer('/bank/'+q.id,{action:'approve',revision:2});
+  await reviewer('/bank/'+q.id,{action:'approve',revision:2,rights:'Original test fixture'});
   const draft=await admin('/mocks',{action:'save',title:'Timed',ids:[q.id],minutes:1,marks:1,penalty:0.25});
   const schedule={mock:draft.id,revision:1,start:2000};
   await assert.rejects(a('/competitions',schedule),{status:403});
@@ -225,7 +225,7 @@ test('manual mock selection rejects repeated prompts and admin audit exposes cov
 
 test('quality checks distinguish contexts and compare actual option text across reordered keys',()=>{
   const exam={name:'Test',revision:1,subjects:[{name:'Math',topics:['Addition']}]};
-  const item=(id,changes={})=>({id,revision:1,status:'approved',question:{
+  const item=(id,changes={})=>({id,revision:1,status:'approved',author:'a',reviewer:'r',rights:'Original',question:{
     subject:'Math',topic:'Addition',prompt:'Choose the sum',options:['1','2','3','4'],correct:1,...changes}});
   const first=item('a'),second=item('b',{prompt:' CHOOSE  the sum ',options:['2','1','4','3'],correct:0});
   const third=item('c',{context:'Other passage'});
@@ -277,4 +277,20 @@ test('series enrollment protects lessons and roster, preserves results and close
  assert.equal(await series(),undefined);
  await assert.rejects(student('/courses',{id,action:'join'}),{status:409});
  assert.ok((await student('/attempts/'+attempt.id)).result);
+});
+
+test('legacy approvals require fresh independent review before mock publication',async t=>{
+  const {db,admin,reviewer,draft}=await setup(t);
+  const mock=await admin('/mocks',draft);
+  const id=draft.ids[0],path='/bank/'+id;
+  db.run("UPDATE question_versions SET state=json_remove(state,'$.rights','$.reviewer') WHERE id=? AND revision=3",id);
+  const legacy=(await admin('/bank')).items[0];
+  assert.equal(legacy.eligible,false);
+  await assert.rejects(admin('/mocks/'+mock.id,{action:'publish',revision:1}),/usage rights/);
+  await admin(path,{action:'submit',revision:3});
+  await reviewer(path,{action:'approve',revision:4,rights:'Original test exercise'});
+  assert.equal((await admin('/bank')).items[0].eligible,true);
+  await assert.rejects(admin('/mocks/'+mock.id,{action:'publish',revision:1}),{status:409});
+  await admin('/mocks/'+mock.id,{...draft,revision:1});
+  assert.equal((await admin('/mocks/'+mock.id,{action:'publish',revision:2})).status,'published');
 });

@@ -1,5 +1,6 @@
+import {reviewed,validate} from './bank.mjs';
 import {questionKey} from './progress.mjs';
-import {matchesPlan,identity} from './planner.mjs';
+import {matchesPlan,identity,constable,matchesConstable} from './planner.mjs';
 import {examForMock} from './exams.mjs';
 import {randomUUID} from 'node:crypto';
 
@@ -14,6 +15,9 @@ export async function published(db){
 }
 export async function compose(db,body){
   const {title,minutes,marks,penalty,ids}=body;
+  const {fullLength=false}=body;
+  requireValue(typeof fullLength==='boolean','Invalid full-length setting.');
+  requireValue(!fullLength||ids?.length===120,'Full-length practice requires exactly 120 questions.');
   const points=n=>Number.isFinite(n)&&n>=0&&n<=100&&Number(n.toFixed(2))===n;
   requireValue(typeof title==='string'&&title.trim()&&title.length<=120,'Enter a title up to 120 characters.');
   requireValue(Number.isInteger(minutes)&&minutes>=1&&minutes<=600,'Choose 1 to 600 whole minutes.');
@@ -24,15 +28,23 @@ export async function compose(db,body){
   const approved=new Map();
   for(const row of rows){
     const item=JSON.parse(row.state);
-    if(item.status==='approved')approved.set(item.id,{...item.question,id:item.id,revision:item.revision});
+    if(item.status!=='approved')continue;
+    requireValue(reviewed(item),'Send this question for independent review and document usage rights before using it.');
+    validate(item.question);
+    approved.set(item.id,{...item.question,id:item.id,revision:item.revision});
   }
   requireValue(approved.size===ids.length,'An item is unavailable. Select approved questions only.');
   const questions=ids.map(id=>approved.get(id));
   requireValue(new Set(questions.map(identity)).size===questions.length,'Remove repeated questions with the same prompt and context.');
   const exam=await examForMock(db,body.examId,body.examRevision,questions);
+  const pattern=body.pattern??null;
+  if(pattern!==null){
+    requireValue(pattern===constable.id&&!exam&&!fullLength,'Choose a supported standalone pattern.');
+    requireValue(minutes===120&&marks===1&&matchesConstable(questions),'Constable practice requires 120 minutes and 100 one-mark questions matching all five section quotas.');
+  }
   const plan=body.plan??null;
   if(plan!==null)requireValue(matchesPlan(plan,questions),'Selection does not match the requested distribution or contains duplicate questions.');
-  return {title:title.trim(),minutes,marks,penalty,questions,exam,
+  return {title:title.trim(),minutes,marks,penalty,questions,exam,fullLength,...(pattern?{pattern}:{}),
     plan:plan?.map(({subject,topic,difficulty,count})=>({subject,topic,difficulty,count}))??null};
 }
 

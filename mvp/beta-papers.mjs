@@ -134,7 +134,7 @@ choose chose chosen books`;
     assert.equal(questions.length,120);
     assert.equal(new Set(questions.map(q=>q.id)).size,120);
     questions.sort((a,b)=>a.id.localeCompare(b.id));
-    return {id:id(name),revision:1,status:'published',title:name+' • Beta mock 01',
+    return {id:id(name),revision:1,status:'draft',title:name+' • Beta mock 01',
       minutes:120,marks:1,penalty:0.25,questions,exam:null,plan:null};
   });
 }
