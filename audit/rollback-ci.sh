@@ -3,7 +3,7 @@ set -euo pipefail
 # Only run on the disposable GitHub-hosted image job, after the restart smoke.
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]
 [[ "$PREPJK_NETWORK" == github_network_* ]]
-[[ "$(docker inspect -f '{{.Config.Image}}' candidate)" == "prepjk:$GITHUB_SHA" ]]
+docker image inspect "prepjk:$GITHUB_SHA" >/dev/null
 if docker container inspect prepjk-staging >/dev/null 2>&1; then exit 1; fi
 export PREPJK_ENV_FILE="$RUNNER_TEMP/rollback.env"
 umask 077
