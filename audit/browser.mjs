@@ -49,10 +49,16 @@ const closed=once(browser,'exit');
 let ws;
 try {
  const port=await new Promise((resolve,reject)=>{
-   const timer=setTimeout(()=>reject(Error('Browser startup timed out')),10000);
+   const timer=setTimeout(()=>reject(Error('Browser startup timed out')),30000);
+   let output='';
+   browser.once('exit',(code,signal)=>{
+     clearTimeout(timer);
+     reject(Error('Browser exited during startup: '+(signal??code)));
+   });
    browser.on('error',reject);
    browser.stderr.on('data',data=>{
-     const match=String(data).match(/DevTools listening on ws:\/\/127.0.0.1:(\d+)/);
+     output=(output+data).slice(-8192);
+     const match=output.match(/DevTools listening on ws:\/\/127.0.0.1:(\d+)/);
      if(match){clearTimeout(timer);resolve(match[1]);}
    });
  });

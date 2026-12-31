@@ -9,6 +9,7 @@ sleep(){ :; }
 docker(){
   echo "$*" >> "$log"
   case "$1" in
+    container) if [[ "$fault" == missing ]]; then return 1; fi ;;
     inspect) echo "$label" ;;
     exec)
       if [[ "$2" == prepjk-check-* ]]; then [[ "$fault" != candidate ]]; return; fi
@@ -35,6 +36,7 @@ fault=none
 bash "${args[@]}"
 if grep -qx 'start prepjk-staging' "$log"; then exit 1; fi
 : > "$log"
+if fault=missing bash "${args[@]}" rollback; then exit 1; fi
 if label=other bash "${args[@]}" rollback; then exit 1; fi
 if grep -q '^rm ' "$log"; then exit 1; fi
 bash "${args[@]}" rollback

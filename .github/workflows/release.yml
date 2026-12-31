@@ -65,6 +65,10 @@ jobs:
           node audit/smoke.mjs --ci-container --after-restart
           docker save "prepjk:$GITHUB_SHA" -o image.tar
           sha256sum image.tar > image.sha256
+      - name: Rehearse staging cutover and rollback on isolated PostgreSQL
+        env:
+          PREPJK_NETWORK: ${{ job.services.postgres.network }}
+        run: bash audit/rollback-ci.sh
       - uses: actions/upload-artifact@v4
         with:
           name: prepjk-image
