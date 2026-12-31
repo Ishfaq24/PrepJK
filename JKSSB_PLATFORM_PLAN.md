@@ -1,5 +1,65 @@
 # JKSSB Preparation Platform — Phase-based product and engineering plan
 
+## Active release roadmap | 31 December 2026
+
+**Decision: hold public registration and payments.** This schedule supersedes earlier release dates. Weeks are estimates. Advance only after collecting evidence for each gate. Keep the existing Node.js and PostgreSQL stack.
+
+Baseline: local 135 tests, SQLite smoke, six browser widths (320-1366 px), 12 simulated users and 480 requests passed before this phase. Production capacity remains unknown. Render returned 502 on /, /api/health and /api/ready, including a homepage retry. See RELEASE_AUDIT.md for earlier incidents.
+
+### Week 1 | v0.2 | P0 deployment stability (in progress)
+
+- [x] Route npm start through release preflight and MVP. Keep npm run prototype for the legacy demo.
+- [x] Default Render production binding to 0.0.0.0 when RENDER_EXTERNAL_URL is provided and HOST is unset. Log startup stage, elapsed time, revision and target schema.
+- [x] Enforce explicit registration policy for direct production starts. Render beta requires INVITE_ONLY=true and no checkout credentials. Verify an existing admin before rollout.
+- [x] Add a read-only monitor and test independent 502, readiness, timeout and malformed response handling. See README for operation.
+- [x] Local verification on 31 December. Two release:check runs each passed 140 tests, SQLite smoke, six browser sizes and 480 requests across 12 simulated users. Save/submit p95 in milliseconds measured 69.9/96.0 and 32.4/45.6. Existing dependencies only.
+- [x] Compare the 33 initially modified tracked paths with GitHub main at 4df8d82. The three untracked beta content and seed modules also match main by Git blob ID. The release workflow on that remote revision passed (Actions run 52584625285). It predates the local rollback changes.
+- [x] Add build identification to health and readiness and require the expected revision for staging cutover. Cover correct, absent and stale revisions in local HTTP tests. Both follow-up runs passed 141 tests, SQLite smoke, six browser sizes and 480 requests each. Save/submit p95 measured 44.0/84.6 ms and 13.4/19.2 ms locally.
+- [ ] Verify automatic staging recovery in Linux CI and rehearse on disposable PostgreSQL. Local implementation covers failed replacement startup, readiness and external smoke checks. Bash unavailable locally. Retained containers cannot undo schema changes.
+- [ ] Reconcile local base 953040d and uncommitted changes against current GitHub main and deploy/render-beta. Preserve local work, compare trees and record the actual Render branch and SHA. GitHub main 4df8d82 and deploy/render-beta faabc99 differ by one commit with no reported file changes. GitHub could not resolve local 953040d. Sample comparison of main against the working tree found matching Dockerfile and release workflow, but remote npm start still launches the prototype and remote server defaults to loopback. Verify the actual start command before attributing the 502. Local DNS blocked Git, npm registry and live probes. Docker unavailable.
+- [ ] Trace Render IDs a727d9fb2a35c84e-SIN, a727da2b6ac2c84e-DEL, a727da4a58dda73a-SIN and a727daab2a02a73a-SIN against deployment events, memory, cold starts, migrations and port binding. Record confirmed cause and regression test.
+- [ ] Keep seeding separate. Check origin, proxy, invite-only registration, admin bootstrap and disabled checkout. Run clean npm ci, release checks and Docker/PostgreSQL CI on the same revision.
+- [ ] Deploy isolated staging. Monitor homepage, health, readiness, failed saves, latency and 5xx externally. Test alerts, restart persistence and rollback. Require seven days at >=99.9% availability without unexplained crashes.
+
+### Week 2 | v0.3 | P0 examination integrity
+
+- [ ] Add account- and attempt-scoped IndexedDB recovery with logout/submission cleanup. Show pending count, last confirmed save, retry and explicit conflict resolution.
+- [ ] Exercise rapid changes, network loss, lost acknowledgements, reload, browser termination, multiple tabs, device switch, server restart, duplicate submission and offline expiry. Enforce server deadlines and preserve the last acknowledged state.
+- [ ] Verify known scores, penalties, corrections and historical results. Require zero lost confirmed answers, duplicate results, incorrect scores or early key exposure.
+- [ ] Benchmark PostgreSQL with 100 concurrent students including synchronized submissions. Target p95 save <500 ms and submit <2 s. Inspect slow queries and pool waits before tuning.
+- [ ] Automate backup checks and rehearse isolated restore. Compare accounts, answers, attempts and scores. Target <=15 minutes lost data and <=60 minutes recovery.
+
+### Week 3 | v0.4 | P1 mobile and student experience
+
+- [ ] Prioritize resume, daily practice, weak topics and progress. Simplify filters into horizontal one-tap chips. Verify sticky controls, question drawer, safe areas and submission summary.
+- [ ] Test Android and iOS devices, both themes, slow connections, large text, keyboard and screen readers. Cover loading, empty, offline and retry states.
+- [ ] Add or refine bookmarks, mistake notebook, revision goals and actionable results with time, difficulty, accuracy and penalty analysis. Show ranks only for meaningful cohorts.
+
+### Week 4 | v0.5 | Content and administration (start editorial work in week 1)
+
+- [ ] Select one official exam blueprint. Audit existing generated publications, withdraw unverified material from student access and preserve attempts. Check quotas, repeated templates, sources, rights, answers and explanations independently.
+- [ ] Track topic, difficulty, reviewer, verification date and revision through draft, review, approval, publication and correction. Target 500 reviewed questions, three full mocks, ten sectional and twenty topic sets for beta.
+- [ ] Separate editor, reviewer, support and administrator permissions. Log operator actions. Verify dispute resolution, password recovery and student support.
+
+### Week 5 | Private beta
+
+- [ ] After prior gates pass, invite 25-50 aspirants. Collect at least ten interviews. Track onboarding, mobile usability, save failures, disputes per 1,000 questions and deliberate submissions separately from timeouts.
+- [ ] Track provisional goals of 500 completed attempts, 70% completion, 25% day-seven return, 4/5 satisfaction and 20-30 expressions of purchase interest. Extend observation as necessary.
+
+### Week 6 onward | v0.9 candidate to v1.0 free release
+
+- [ ] Verify account isolation, sessions, cookies, rate limits, admin MFA, credential handling, dependency checks, deletion/export, retention, privacy, terms and support ownership.
+- [ ] Target 2,000 reviewed questions, ten full mocks, thirty sectional and seventy-five topic sets with reviewed explanations throughout.
+- [ ] Require green CI, zero critical defects, physical device sign-off, verified monitoring, restore and rollback. Configure domain and expand traffic gradually with an incident owner.
+- [ ] Pause rollout for integrity failures, account exposure or sustained readiness errors. Preserve logs, suspend affected writes and check schema compatibility before rollback. Reconcile intervening writes before restoring traffic.
+
+### After launch
+
+- v1.1: personalized revision, spaced repetition, custom tests, syllabus tracking, weekly reports, daily challenges, scheduled mocks, reviewed current affairs, regional languages and installable web experience.
+- v1.2: retain free practice. Enable premium series only after provider integration, signed callbacks, reconciliation, refunds, expiry, account isolation and commercial review.
+- v2.0: adaptive practice, mistake analysis, study planning and grounded explanations. Require human approval for AI-drafted questions. Defer framework rewrites and new infrastructure until measurements justify them.
+
+
 ## Product objective
 Build a trustworthy, mobile-first regional preparation platform. Start with a working exam experience, validate it with aspirants, and expand only when previous capabilities are reliable. This is an independent educational product, not an official JKSSB service.
 
@@ -149,3 +209,17 @@ Core domain: User, Exam, ExamPattern, Subject, Topic, Question, QuestionOption, 
 - [ ] Repeat the original sequence on the live beta before closing this issue.
 
 28 December 2026. The local MVP includes versioned assessments, study planning, course enrollment, beta feedback, reporting and test-mode billing. Local release checks passed. External beta and commercial gates remain open. See RELEASE_AUDIT.md for evidence, limitations and the launch decision.
+
+## 31 December beta stabilization
+
+1. Preserve pending edits through HTML wake pages, stale acknowledgements and repeated lost replies. Verify identity, revision and answers before clearing storage. Exercise reload, expiry and competing tabs in isolation.
+2. Keep conflict recovery visible, simplify phone navigation and bank filters, and expose general mocks separately from samples. Check narrow layouts and keyboard access.
+3. Verify dashboard retry, liveness, database readiness and release smoke tests. Compare Render restart times with readiness failures and request logs before attributing an outage to Neon. Roll back the app release if recovery or readiness regresses. Preserve drafts and attempt records.
+4. Before expansion, review the Constable syllabus and mappings with an editor, diversify repetitive numeric templates, then publish reviewed revisions separately. Never rewrite historical scores.
+
+### Local verification and remaining release gates
+
+- Passed 135 tests, SQLite smoke, 480 local requests and Edge browser journeys at 320, 390, 768, 844, 1024 and 1366 pixels. Recheck on a physical phone before expansion.
+- The local beta generator produced 27 numeric prompt groups with at least three variants each, covering 120 aptitude, 90 reasoning and 60 computer questions. Review these in the admin content panel. Keep historical papers intact.
+- Resolve local changes against the current remote branch before rollout. Run container and PostgreSQL checks in staging. Confirm /api/health returns JSON ok and /api/ready returns JSON ready after cold start. For any incident capture status, time, request ID and duration. Check Render restarts and database connectivity at the same time. A wake page alone does not prove a failed save.
+- Live DNS resolution failed from the local runner. Deployment, live database checks, verified exam mapping and content replacement remain outstanding.

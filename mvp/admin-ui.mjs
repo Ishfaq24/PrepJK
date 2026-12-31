@@ -18,7 +18,7 @@ function group(title,values){
     `<div class="admin-bar"><span>${label==='review'?'In review':label}</span><meter aria-label="${label}" min="0" max="${total||1}" value="${n}"></meter><b>${n}</b></div>`).join('')}</article>`;
 }
 
-function qualityReport({duplicates,conflicts,reports},esc){
+function qualityReport({duplicates,conflicts,reports,templates=[]},esc){
   return `<article class="card spaced readiness"><h2>Exam readiness</h2>
     <p>Up to 50 points for the share of syllabus topics covered and 50 for distinct approved questions toward a 120-question paper. The score is a planning estimate. Check the actual exam blueprint before publishing.</p>
     <p class="muted">Each prompt and context counts once per exam. Conflicting approved keys and corrected revisions are excluded.</p>
@@ -28,6 +28,10 @@ function qualityReport({duplicates,conflicts,reports},esc){
       ${table(['Subject','Topic','Available','Unrated'],r.topics.sort((a,b)=>a.count-b.count).map(t=>[esc(t.subject),esc(t.topic),t.count||'<strong>Missing</strong>',t.unrated]),'No topics.')}
     </details>`).join('')||'<p>Add an active exam syllabus to assess coverage.</p>'}
     </article>
+    ${templates.length?`<article class="card spaced"><h2>Repeated number patterns (${templates.length})</h2>
+      <p>Three or more prompts differ only in their numbers. Review these before publishing a full mock.</p>
+      ${table(['Subject','Variants','Example'],templates.map(g=>[esc(g.subject),g.count,esc(g.prompt)]),'')}
+    </article>`:''}
     <article class="card spaced duplicates"><h2>Repeated questions (${duplicates.length})</h2>
     <p>${conflicts} groups have conflicting approved answers for the same options. Review copies before archiving any question.</p>
     ${duplicates.sort((a,b)=>Number(b.conflict)-Number(a.conflict)).map(g=>`<details class="spaced"><summary>${g.conflict?'Conflicting keys':'Repeated prompt'} &middot; ${esc(g.prompt)}</summary>

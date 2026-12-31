@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "seed:beta": "node --env-file-if-exists=.env mvp/seed-beta.mjs",
-    "start": "node server.mjs",
+    "start": "npm run start:release",
+    "prototype": "node server.mjs",
     "test": "node --test tests/*.test.mjs",
     "mvp": "node --env-file-if-exists=.env mvp/server.mjs",
     "role": "node --env-file-if-exists=.env mvp/role.mjs",
@@ -16,6 +17,7 @@
     "db:check": "node --env-file-if-exists=.env mvp/check-db.mjs",
     "preflight": "node --env-file-if-exists=.env audit/preflight.mjs",
     "start:release": "node audit/preflight.mjs && node mvp/server.mjs",
+    "monitor": "node audit/monitor.mjs",
     "test:smoke": "node audit/smoke.mjs",
     "release:check": "npm test && npm run test:smoke && npm run test:browser && npm run test:load",
     "test:load": "node audit/load.mjs",

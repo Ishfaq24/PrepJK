@@ -37,7 +37,9 @@ for(let i=1;i<=120;i++){
 const full=await admin('/mocks',{action:'save',title:'Full simulation',fullLength:true,marks:1,penalty:0.25,minutes:120,ids});
 if(!full.fullLength)throw Error('Full-length setting missing');
 await admin('/mocks/'+full.id,{action:'publish',revision:1});
-const server=createServer(handler(api)).listen(0,'127.0.0.1');
+// Each virtual device has its own service limits and shares the fixture database.
+let serve=handler(api);
+const server=createServer((req,res)=>serve(req,res)).listen(0,'127.0.0.1');
 await once(server,'listening');
 const profile=await mkdtemp(join(tmpdir(),'prep-'));
 const browser=spawn(process.env.BROWSER_PATH||'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
@@ -68,7 +70,7 @@ try {
  function send(method,params={}){
    return new Promise((resolve,reject)=>{
      const key=++id;
-     const timer=setTimeout(()=>reject(Error(method)),30000);
+     const timer=setTimeout(()=>reject(Error(method)),60000);
      pending.set(key,msg=>{
        clearTimeout(timer); pending.delete(key);
        msg.error?reject(Error(msg.error.message)):resolve(msg.result);
@@ -79,6 +81,7 @@ try {
  await send('Page.enable');
  await send('Runtime.enable');
  for(const [width,height] of [[1366,768],[320,640],[390,844],[768,1024],[844,390],[1024,768]]){
+   serve=handler(service(db));
    await send('Emulation.setDeviceMetricsOverride',{width,height,mobile:width<1000,deviceScaleFactor:1});
    await send('Page.navigate',{url:'http://127.0.0.1:'+server.address().port});
    await new Promise(r=>setTimeout(r,350));
@@ -103,6 +106,8 @@ async function journey(){
    if(selector.startsWith('.num')||selector.startsWith('.palette'))await openGrid();
    for(let i=0;i<100;i++){
      const el=document.querySelector(selector);
+     const more=el?.closest('details.more-shortcuts:not([open])');
+     if(more&&el.tagName!=='SUMMARY'){await click('.more-shortcuts summary');continue;}
      if(el&&!el.closest("[inert]")&&!el.disabled&&el.getClientRects().length)return el;
      await new Promise(r=>setTimeout(r,40));
    }
@@ -130,6 +135,11 @@ async function journey(){
  }
  async function check(selector){
    await find(selector);
+   const theme=document.documentElement.dataset.theme;
+   await click('#theme');
+   if(theme===document.documentElement.dataset.theme)throw Error('Theme switch failed');
+   if(document.documentElement.scrollWidth>innerWidth)issues.push(selector+' alternate theme overflow '+document.documentElement.scrollWidth);
+   await click('#theme');
    if(document.documentElement.scrollWidth>innerWidth)
      issues.push(selector+' overflow '+document.documentElement.scrollWidth);
  }
@@ -260,6 +270,15 @@ async function journey(){
  }
  await act('bookmark');
  await find('[data-do=bookmark][aria-pressed=true]');
+ await act('report');
+ await check('[name=reason]');
+ const kind=await find('[name=kind]');
+ kind.value='wording';
+ kind.dispatchEvent(new Event('change'));
+ (await find('[name=reason]')).value='Please clarify the wording of this sample question.';
+ await click('.bank form .actions button');
+ await check('.bank article');
+ await act('home');
  await act('progress');
  await check('.overview');
  await check('.subject-week');
@@ -399,9 +418,12 @@ async function journey(){
    search.dispatchEvent(new Event('input'));
    await find('[data-item]');
    async function chooseQueue(mode){
-     const queue=await find('#queue');
-     queue.value=mode;
-     queue.dispatchEvent(new Event('change',{bubbles:true}));
+     if(innerWidth<=1020)await click('.filter-row[aria-label=Queue] button[data-value="'+mode+'"]');
+     else{
+       const queue=await find('#queue');
+       queue.value=mode;
+       queue.dispatchEvent(new Event('change',{bubbles:true}));
+     }
      await click('[data-bank=page]');
      await find('[data-pick]:checked');
    }
@@ -433,7 +455,7 @@ async function journey(){
    await find('[data-mode=login]');
    await auth('reviewer@example.org');
    await act('bank');
-   await check('#queue');
+   await check(innerWidth<=1020?'.filter-row[aria-label=Queue]':'#queue');
    await chooseQueue('approve');
    await click('[data-bank=apply]');
    if(!document.querySelector('#decision').textContent.includes('Complete'))throw Error('Missing rights accepted');
@@ -444,5 +466,74 @@ async function journey(){
    await act('logout');
    await find('[data-mode=login]');
  }
+ await auth('admin@example.org');
+ await check('.workspace');
+ await act('stats');
+ for(const panel of ['users','performance','content','beta','overview']){
+   await click('.admin-tabs [data-panel='+panel+']');
+   await check('.admin-tabs [data-panel='+panel+'][aria-pressed=true]');
+   if(panel==='users'){
+     const input=await find('.admin-tools input');
+     input.value=email;
+     input.dispatchEvent(new Event('input'));
+     await check('.user-list [data-user]');
+     if(document.querySelectorAll('.user-list [data-user]').length!==1)throw Error('User filter');
+   }
+   if(panel==='performance')await check('.admin-body table');
+ }
+ await act('home');
+ await act('exams');
+ await click('[data-exam-action=new]');
+ await check('.subject-editor');
+ await click('[data-exam-action=add]');
+ await click('.subject-editor:last-child [data-exam-action=remove]');
+ (await find('[name=examName]')).value='Audit '+innerWidth;
+ (await find('[name=subject]')).value='Math';
+ (await find('[name=topics]')).value='Addition';
+ await click('.bank form [type=submit]');
+ await check('[data-exam-action=edit]');
+ const examCard=[...document.querySelectorAll('.bank article')].find(el=>el.querySelector('h2').textContent==='Audit '+innerWidth);
+ if(!examCard)throw Error('Exam not saved');
+ const examSelector='article[data-id="'+examCard.dataset.id+'"] ';
+ await click(examSelector+'[data-exam-action=archive]');
+ await click(examSelector+'[data-exam-action=restore]');
+ await check(examSelector+'[data-exam-action=edit]');
+ await act('home');
+ await act('bank');
+ await check(innerWidth<=1020?'.filter-row[aria-label=Queue]':'#queue');
+ await click('[data-bank=new]');
+ await check('[name=prompt]');
+ await click('[data-bank=cancel]');
+ await click('[data-bank=import]');
+ await check('.bank [type=file]');
+ const file=await find('.bank [type=file]');
+ const files=new DataTransfer();
+ files.items.add(new File(['subject,topic,prompt,option_a,option_b,option_c,option_d,correct,explanation,source\nMath,Addition,Add zero to '+innerWidth+'.,'+innerWidth+',1,2,3,A,Zero leaves the number unchanged.,Original audit'], 'audit.csv',{type:'text/csv'}));
+ file.files=files.files;
+ file.dispatchEvent(new Event('change'));
+ await click('#preview');
+ await check('#report article');
+ await click('#report button');
+ await find('#report button');
+ if(!document.querySelector('#report').textContent.includes('1 draft saved'))throw Error('CSV save');
+ await click('#report button');
+ await click('[data-bank=history]');
+ await check('.history details');
+ await act('home');
+ await act('mocks');
+ await check('[data-mock=new]');
+ await click('[data-mock=new]');
+ await check('.quota-grid');
+ await click('#constable');
+ await check('#pattern-counts');
+ await click('[data-mock=cancel]');
+ await act('home');
+ await act('queue');
+ await check('.bank article');
+ await act('home');
+ await act('events');
+ await check('.events .card');
+ await act('logout');
+ await check('[data-mode=login]');
  return issues;
 }

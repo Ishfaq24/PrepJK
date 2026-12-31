@@ -46,5 +46,15 @@ export function readiness(items,exams,corrected=new Set()){
     const score=topics.length?Math.floor(50*covered/topics.length+50*Math.min(1,seen.size/120)):0;
     return {name:exam.name,revision:exam.revision,topics,covered,available:seen.size,score};
   });
-  return {duplicates,conflicts,reports};
+  // Advisory only. Number substitutions can be intentional for drill practice.
+  const patterns=new Map();
+  for(const group of groups.values()){
+    const {subject,prompt,context}=group[0].question;
+    if(!/\d/.test(prompt))continue;
+    const key=JSON.stringify([subject,context,normalize(prompt).replace(/\d+(?:\.\d+)?/g,'#')]);
+    if(!patterns.has(key))patterns.set(key,{subject,prompt,count:0});
+    patterns.get(key).count++;
+  }
+  const templates=[...patterns.values()].filter(g=>g.count>=3).sort((a,b)=>b.count-a.count);
+  return {duplicates,conflicts,reports,templates};
 }

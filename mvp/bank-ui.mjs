@@ -28,12 +28,12 @@ export async function reviewBatch(api,items,action,note=''){
   return {saved,failed};
 }
 
-export async function openBank(view,api,run,esc){
+export async function openBank(view,api,run,esc,filterRow){
   const {items,canCreate}=await api('/bank');
   const letters=['A','B','C','D'];
   const labels={edit:'Edit draft',submit:'Send for review',approve:'Approve',return:'Request changes',archive:'Archive'};
   const control=(action,label)=>`<button type="button" class="btn ${['approve','new','submit'].includes(action)?'':'outline'}" data-bank="${action}">${label}</button>`;
-  const refresh=()=>openBank(view,api,run,esc);
+  const refresh=()=>openBank(view,api,run,esc,filterRow);
   const change=async(item,action,extra={})=>{
     await api('/bank/'+item.id,{revision:item.revision,action,...extra});
     await refresh();
@@ -160,9 +160,15 @@ export async function openBank(view,api,run,esc){
     }).join('')||'<p class="spaced">No questions in this view.</p>';
     count();
   }
+  for(const [select,name] of [[filter,'Status'],[level,'Difficulty'],[subject,'Subject'],[queue,'Queue']])
+    filterRow?.(select,name);
   section.onchange=e=>{if(e.target.matches('[data-pick]'))count();};
   filter.onchange=level.onchange=subject.onchange=search.oninput=queue.onchange=e=>{
-    if(e.target===queue)filter.value='';
+    if(e.target===queue){
+      filter.value='';
+      filter.dispatchEvent(new Event('change'));
+      return;
+    }
     page=0;
     note.value='';
     get('#decision').textContent='';

@@ -74,7 +74,9 @@ test('verified SQLite backup restores submitted scores, excludes sessions and re
 });
 test('student screen retries offline answers, flags and navigation when online',async t=>{
   const {api,a}=await setup(t);
-  const listeners={},data=new Map(),nav={},notice={insertAdjacentHTML(){}};
+  const listeners={},data=new Map(),nav={},notice={
+    insertAdjacentHTML(_,html){this.actions=html;},append(text){this.textContent+=text;}
+  };
   const view={querySelector:()=>({}),querySelectorAll:()=>[]};
   const on=(name,fn)=>{listeners[name]=fn;};
   globalThis.document={addEventListener:on,querySelector:s=>({'#view':view,nav,'[role=alert]':notice})[s]};
@@ -84,9 +86,14 @@ test('student screen retries offline answers, flags and navigation when online',
   t.mock.method(globalThis,'setInterval',()=>undefined);
   let online=true;
   t.mock.method(globalThis,'fetch',async(url,{method,body})=>{
+    if(online==='html')return new Response('<html>Waking up</html>');
+    if(online==='malformed')return Response.json({});
     if(!online)throw Error('Disconnected');
-    const result=await api(url.slice(4),body?JSON.parse(body):{},method);
-    return Response.json(result);
+    try{
+      return Response.json(await api(url.slice(4),body?JSON.parse(body):{},method));
+    }catch(error){
+      return Response.json({error:error.message},{status:error.status||500});
+    }
   });
   async function idle(){
     for(let i=0;i<100&&nav.inert;i++)await new Promise(resolve=>setTimeout(resolve,5));
@@ -100,12 +107,18 @@ test('student screen retries offline answers, flags and navigation when online',
   await import('../mvp/student.mjs?offline-test');
   await idle();
   assert.match(notice.textContent,/Could not load your tests/);
+  online='malformed';
+  await click('home');
+  assert.match(notice.textContent,/Could not load your tests/);
   online=true;
   await click('home');
   assert.match(view.innerHTML,/workspace/);
   await click('open',a.id);
-  online=false;
+  online='html';
   await click('answer','1');
+  assert.equal(data.size,1);
+  assert.match(notice.textContent,/Retrying automatically/);
+  online=false;
   await click('mark');
   await click('jump','1');
   await click('answer','2');
@@ -120,6 +133,16 @@ test('student screen retries offline answers, flags and navigation when online',
   assert.deepEqual(remote.review,['q1']);
   assert.equal(remote.index,1);
   assert.equal(data.size,0);
+  await api('/attempts/'+a.id,{...remote,responses:{q1:3}},'PUT');
+  await click('answer','1');
+  assert.match(notice.actions,/Reload server copy/);
+  assert.equal(data.size,1);
+  globalThis.confirm=()=>true;
+  t.after(()=>{delete globalThis.confirm;});
+  await click('reload');
+  assert.equal(data.size,0);
+  await click('answer','2');
+  assert.deepEqual((await api('/attempts/'+a.id)).responses,{q1:3,q2:2});
 });
 
 test('reload with a newer edit recovers exactly one unacknowledged write',async t=>{
@@ -134,4 +157,35 @@ test('reload with a newer edit recovers exactly one unacknowledged write',async 
   assert.equal(saved.seq,2);
   await synchronize(api,a.id,{...draft,seq:2});
   await assert.rejects(synchronize(api,a.id,restored),{status:409});
+});
+
+test('two lost replies and a reload preserve the newest answer and score',async t=>{
+  const {api,a,draft}=await setup(t);
+  let stored;
+  const queue=outbox(()=>({setItem:(_,v)=>stored=v,getItem:()=>stored}));
+  const lost=async(...args)=>{
+    const result=await api(...args);
+    if(args[2]==='PUT')throw Error('Lost reply');
+    return result;
+  };
+  let local={...draft};
+  for(const answer of [2,3]){
+    await assert.rejects(synchronize(lost,a.id,local,local.inFlight,next=>{
+      queue.stage({...a,...local,seq:next.seq,responses:{q1:answer}},next);
+    }),/Lost reply/);
+    local=queue.load(a.id);
+  }
+  assert.equal(local.seq,1);
+  const saved=await synchronize(api,a.id,local);
+  assert.equal(saved.seq,3);
+  assert.equal(saved.responses.q1,3);
+  const result=await api('/attempts/'+a.id+'/submit',{seq:saved.seq});
+  assert.equal(result.responses.q1,3);
+  assert.equal(result.result.score,-0.25);
+});
+
+test('invalid acknowledgements never confirm a draft',async t=>{
+  const {a,draft}=await setup(t);
+  for(const patch of [{id:'other'},{seq:0},{seq:3},{responses:{}}])
+    await assert.rejects(synchronize(async()=>({...a,...draft,seq:1,...patch}),a.id,draft));
 });

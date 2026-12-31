@@ -24,17 +24,34 @@ function matches(remote,draft){
     JSON.stringify(remote.review)===JSON.stringify(draft.review);
 }
 
-// A dropped response may hide a successful save. Never overwrite a different version.
-export async function synchronize(api,id,draft,inFlight=draft.inFlight){
+// Resolve uncertain writes before sending a different snapshot at the same revision.
+export async function synchronize(api,id,draft,inFlight=draft.inFlight,beforeWrite=()=>{}){
   const path='/attempts/'+id;
-  try{return await api(path,edits(draft),'PUT');}
-  catch(error){
-    if(error.status!==409)throw error;
-    const remote=await api(path);
+  function validate(remote){
+    if(remote?.id!==id||!Number.isSafeInteger(remote.seq)||remote.seq<draft.seq)
+      throw Error('Invalid save acknowledgement.');
+    return remote;
+  }
+  let next=edits(draft);
+  if(inFlight){
+    const remote=validate(await api(path));
     if(remote.result||remote.waiting||matches(remote,draft))return remote;
-    // Only advance past the exact outstanding write from this tab.
-    if(inFlight&&inFlight.seq===draft.seq&&remote.seq===draft.seq+1&&matches(remote,inFlight))
-      return api(path,{...edits(draft),seq:remote.seq},'PUT');
+    if(remote.seq!==draft.seq){
+      if(inFlight.seq!==draft.seq||remote.seq!==draft.seq+1||!matches(remote,inFlight))
+        throw Object.assign(Error('Answers changed in another tab.'),{status:409});
+      next.seq=remote.seq;
+    }
+  }
+  beforeWrite(next);
+  try{
+    const saved=validate(await api(path,next,'PUT'));
+    if(saved.seq!==next.seq+1||(!saved.result&&!saved.waiting&&!matches(saved,next)))
+      throw Error('Unconfirmed answer revision.');
+    return saved;
+  }catch(error){
+    if(error.status!==409)throw error;
+    const remote=validate(await api(path));
+    if(remote.result||remote.waiting||matches(remote,draft))return remote;
     throw error;
   }
 }

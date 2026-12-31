@@ -10,13 +10,21 @@ let active,timer,pending=false,dirty=false;
 const button=(action,label,id='',style='btn')=>
   `<button class="${style}" data-do="${action}" data-id="${id}">${label}</button>`;
 async function api(path,body,method=body?'POST':'GET'){
-  const r=await fetch('/api'+path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:method==='PUT'?AbortSignal.timeout(5000):path==='/dashboard'?AbortSignal.timeout(20000):undefined});
+  const r=await fetch('/api'+path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:method==='PUT'?AbortSignal.timeout(5000):(path==='/dashboard'||path.startsWith('/attempts/'))?AbortSignal.timeout(20000):undefined});
   if(r.status===401 && path!=='/login'){
     login();
     if(path==='/dashboard')return null;
   }
-  const data=await r.json().catch(()=>({error:'Request failed (HTTP '+r.status+'). Reload and try again.'}));
-  if(!r.ok)throw Object.assign(new Error(data.error),{status:r.status});
+  const data=await r.json().catch(()=>null);
+  if(!r.ok)throw Object.assign(new Error(data?.error||'Request failed (HTTP '+r.status+').'),{status:r.status});
+  if(!data||typeof data!=='object')throw Error('Unexpected server response. Please retry.');
+  const attempt=path.match(/^\/attempts\/([^/]+)(?:\/submit)?$/);
+  if(attempt&&(data.id!==attempt[1]||!Number.isSafeInteger(data.seq)||
+    (data.waiting&&(!Number.isFinite(data.deadline)||data.submittedAt==null))||
+    (data.result&&(!Array.isArray(data.result.rows)||!Number.isFinite(data.result.score)))||
+    (path.endsWith('/submit')&&!data.waiting&&!data.result)||
+    (!data.waiting&&!data.result&&(!data.questions?.[data.index]||!data.responses||!Array.isArray(data.review)))))
+    throw Error('Invalid attempt response. Please retry.');
   return data;
 }
 function reset(){
@@ -42,7 +50,7 @@ function login(mode='login',email=''){
     <div class="actions"><button type="submit" class="btn">${registering?'Create account':'Sign in'}</button>
     <button type="button" class="btn outline" data-do="auth" data-id="${registering?'login':'register'}">${registering?'Back to sign in':'Create account'}</button></div>
     ${registering?'':'<button type="button" class="textbtn" data-do="reset">Forgot password?</button>'}
-    <p class="muted">Local preview. Use a test email and a unique test password.</p></form></div>`;
+    <p class="muted">Use a unique password for your PrepJK account.</p></form></div>`;
   view.querySelector('[name=email]').value=email;
 }
 function historyCards(items){
@@ -82,7 +90,13 @@ async function loadToday(panel,resumeTest){
 }
 async function home(afterAuth=false){
   let d;
-  try{d=await api('/dashboard');}
+  try{
+    d=await api('/dashboard');
+    if(d&&(!Array.isArray(d.history)||!Array.isArray(d.tests)||
+      d.history.some(h=>!h?.id)||d.tests.some(t=>!t?.id||!t.title||
+        (t.exam&&(!Array.isArray(t.exam.subjects)||t.exam.subjects.some(s=>!Array.isArray(s?.topics)))))))
+      throw Error('Invalid dashboard response.');
+  }
   catch(error){
     error.dashboard=true;
     throw error;
@@ -95,6 +109,7 @@ async function home(afterAuth=false){
   nav.innerHTML=`<button class="navlink" data-do="home">My tests</button>
     ${d.role==='admin'?'<button class="navlink" data-do="stats">Admin</button>':''}
     <button class="navlink" data-do="logout">Sign out</button>`;
+  const showFilters=d.tests.some(t=>t.exam)||(d.tests.some(t=>t.sample)&&d.tests.some(t=>!t.sample));
   const waiting=d.history.find(h=>queue.load(h.id));
   if(waiting)return resume(waiting.id);
   const finished=d.history.filter(h=>h.submittedAt!==null);
@@ -104,6 +119,8 @@ async function home(afterAuth=false){
   view.innerHTML=`<div class="workspace"><aside class="desk card"><strong>${esc(d.name||d.email)}</strong><small>${esc(d.role)}</small>
   ${d.target?`<p>Target exam · ${esc(d.target)}</p>`:''}
   <div class="desk-links" role="group" aria-label="Dashboard shortcuts">
+  ${button('practice','Daily practice')}
+  ${button('progress','My progress')}
   ${d.role==='student'?button('notifications','Notifications'+(d.unread?' ('+d.unread+')':'')):d.role==='admin'?button('notifications','Announcements'):''}
   ${['admin','student'].includes(d.role)?button('courses',d.role==='admin'?'Manage courses':'Test series'):''}
   ${['admin','student'].includes(d.role)?button('billing',d.role==='admin'?'Commercial dashboard':'Plans and receipts'):''}
@@ -113,8 +130,6 @@ async function home(afterAuth=false){
   ${d.role==='admin'?button('invitations','Invitations'):''}
   ${button('profile','My profile','','btn outline')}
   ${d.role==='admin'?button('stats','Admin dashboard'):''}
-  ${button('progress','My progress')}
-  ${button('practice','Daily practice')}
   ${button('study','Study plan','','btn outline')}
   ${button('reports','My reports','','btn outline')}
   ${['reviewer','admin'].includes(d.role)?button('queue','Review reports'):''}
@@ -138,13 +153,21 @@ async function home(afterAuth=false){
   <div id="attempt-list">${historyCards(d.history)}</div>
   ${d.next?'<button class="btn outline" id="older">Load older attempts</button>':''}</details>`:''}
   <h2 class="spaced">Practice tests</h2><p>Choose one answer per question. Unanswered questions score zero. The timer continues when you leave.</p>
-  ${d.tests.some(t=>t.exam)?`<label>Filter by exam <select id="exam-filter"><option value="">All tests</option>
-  <option value="general">General and sample tests</option>
+  ${showFilters?`<label>Filter by exam <select id="exam-filter"><option value="">All tests</option>
+  <option value="general">General practice</option><option value="sample">Samples</option>
   ${[...new Map(d.tests.filter(t=>t.exam).map(t=>[t.exam.id,t.exam.name]))].map(([id,name])=>`<option value="${id}">${esc(name)}</option>`).join('')}</select></label>`:''}
-  <div class="catalogue">${d.tests.map(t=>`<article class="card testcard" data-exam="${t.exam?.id??'general'}"><span class="tag">${t.sample?'Sample':'Published mock'}</span><h3>${esc(t.title)}</h3>
+  <div class="catalogue">${d.tests.map(t=>`<article class="card testcard" data-exam="${t.exam?.id??(t.sample?'sample':'general')}"><span class="tag">${t.sample?'Sample':'Published mock'}</span><h3>${esc(t.title)}</h3>
   ${t.exam?`<details><summary>${esc(t.exam.name)} · Syllabus v${t.exam.revision}</summary>${t.exam.subjects.map(s=>`<p><b>${esc(s.name)}</b> · ${esc(s.topics.join(', '))}</p>`).join('')}</details>`:''}
   <p>${t.count} questions · ${t.minutes} min</p><p>+${t.marks} correct / −${t.penalty} incorrect</p>
   ${button('start','Start timed test',t.id+':'+t.revision)}</article>`).join('')}</div></div></div>`;
+  const shortcuts=view.querySelector('.desk-links');
+  if(shortcuts?.children?.length>4&&globalThis.matchMedia?.('(max-width:800px)').matches){
+    const more=document.createElement('details');
+    more.className='more-shortcuts';
+    more.innerHTML='<summary>More tools</summary><div></div>';
+    while(shortcuts.children.length>2)more.lastElementChild.append(shortcuts.children[2]);
+    shortcuts.after(more);
+  }
   const panel=view.querySelector('.today-panel');
   if(panel?.isConnected)loadToday(panel,resumeTest);
   if(d.next){
@@ -159,7 +182,7 @@ async function home(afterAuth=false){
       if(!d.next)older.remove();
     });
   }
-  if(d.tests.some(t=>t.exam)){
+  if(showFilters){
     const filter=view.querySelector('#exam-filter');
     filter.onchange=()=>{
       for(const card of view.querySelectorAll('[data-exam]'))card.hidden=!!filter.value&&card.dataset.exam!==filter.value;
@@ -325,6 +348,12 @@ function display(a,local=false){
     filterRow(subject,'Subject');
     filterRow(status,'Answer status');
   }
+  sheet?.addEventListener?.('toggle',event=>{
+    if(event.newState==='open'){
+      const current=sheet.querySelector('.num.current:not([hidden])');
+      current?.scrollIntoView({block:'nearest'});
+    }
+  });
   if(!local){expires=performance.now()+a.deadline-a.now;retryAt=0;}
   dirty=local;
   function tick(initial=false){
@@ -412,11 +441,15 @@ async function save(){
     do{
       saveAgain=false;
       const draft=structuredClone(edits(a));
-      a.inFlight??=draft;
+
       queue.stage(a,a.inFlight);
       if(globalThis.navigator?.onLine===false)throw new Error('Offline');
       // Keep the request immutable for conflict checks while the student edits.
-      const remote=await synchronize(api,a.id,draft,a.inFlight);
+      const remote=await synchronize(api,a.id,draft,a.inFlight,next=>{
+        a.seq=next.seq;
+        a.inFlight=next;
+        queue.stage(a,next);
+      });
       if(remote.result||remote.waiting)return accept(remote,a);
       delete a.inFlight;
       a.seq=remote.seq;
@@ -442,8 +475,15 @@ async function save(){
 async function submit(){
   if(dirty)await save();
   const a=active;
-  if(a&&!dirty&&await confirmSubmission(a))
+  if(!a||dirty||!await confirmSubmission(a))return;
+  try{
     display(await api('/attempts/'+a.id+'/submit',{seq:a.seq}));
+  }catch(error){
+    if(error.status!==409)throw error;
+    // This tab had no unsaved edits. Require a new confirmation for the changed answers.
+    await resume(a.id);
+    if(active)warning('Answers changed in another tab. Review the updated answers before submitting again.');
+  }
 }
 globalThis.addEventListener?.('online',()=>{
   if(active&&dirty&&!pending&&!conflict)run(save);
@@ -465,6 +505,7 @@ async function run(fn){
     if(dirty&&active){
       notice.append('Save unconfirmed. ');
       notice.insertAdjacentHTML('beforeend',button('retry','Retry save')+button('reload','Reload server copy','','btn outline'));
+      if(conflict)notice.scrollIntoView?.({block:'center'});
     }else if(e.dashboard){
       notice.textContent='Could not load your tests. Check your connection and try again. ';
       notice.insertAdjacentHTML('beforeend',button('home','Retry'));
@@ -528,7 +569,12 @@ document.addEventListener('click',e=>{
     return;
   }
   if(active&&['answer','clear','jump','mark','submit'].includes(action)){
-    if(conflict||performance.now()>=expires)return;
+    if(performance.now()>=expires)return;
+    if(conflict){
+      notice.scrollIntoView?.({block:'center'});
+      notice.querySelector?.('button')?.focus();
+      return;
+    }
     if(action==='submit'){
       if(saving)submitRequested=true;
       else run(submit);
@@ -636,7 +682,7 @@ document.addEventListener('click',e=>{
     }
     if(action==='bank'){
       const {openBank}=await import('./bank-ui.mjs');
-      return openBank(view,api,run,esc);
+      return openBank(view,api,run,esc,filterRow);
     }
     if(action==='home')return home();
     if(action==='logout-all'){
