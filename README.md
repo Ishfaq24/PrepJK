@@ -285,7 +285,7 @@ Backup readers support consecutive schema histories through version 10. Restore 
 
 ### Read-only availability checks
 
-Set SMOKE_ORIGIN to the exact staging HTTPS origin without a trailing slash. Run npm run --silent monitor from an external runner every minute. Each invocation checks the homepage, health and database readiness concurrently with a ten-second timeout per route. Retain the JSON output for latency, status, failure category and request IDs. Exit 1 indicates a failed probe and exit 2 indicates invalid configuration. Alert on nonzero exits and missing samples. Scheduling and alert delivery require external setup. This check does not submit answers or measure save failures.
+Set SMOKE_ORIGIN to the exact staging HTTPS origin without a trailing slash. Run npm run --silent monitor from an external runner every minute. Each invocation checks the homepage, health and database readiness concurrently with a ten-second timeout per route. Retain the JSON output for latency, status, failure category and request IDs. Exit 1 indicates a failed probe and exit 2 indicates invalid configuration. Alert on nonzero exits and missing samples. For the hosted hourly check, see PrepJK availability below. This check does not submit answers or measure save failures.
 
 ### Staging cutover and recovery
 
@@ -294,3 +294,11 @@ The staging workflow passes the commit SHA to the container and checks X-PrepJK-
 Run bash audit/staging-test.sh on Linux for simulated Docker failures. Before real staging, take a database snapshot and confirm the previous image accepts the target schema. A candidate runs migrations against staging before traffic switches. Container recovery cannot reverse migrations.
 
 A failed replacement triggers an attempt to restore the previous container. The workflow also requests rollback on an external check failure, restricted to its own run label. On first deployment there is no previous container to restore. Check the workflow logs and both probes after any failure, especially if SSH disconnected. A recovered deployment still fails the workflow so the rejected revision is visible.
+
+### PrepJK availability
+
+The GitHub Actions workflow runs at minute 17 UTC each hour, on manual dispatch and when monitor code changes. It uses read-only requests to the public beta and no service credentials. Run node audit/availability.mjs to repeat the check manually.
+
+Each pass gives the homepage, health and readiness routes 45 seconds in parallel. The API responses must identify the same build. A slow response (10 seconds or longer) or a failed first pass followed by recovery produces a warning. After a failed first pass the runner waits 15 seconds and checks again. A second failure marks the job failed. GitHub Actions notification preferences control delivery. No separate email or SMS channel is configured.
+
+Open the run summary for both samples, UTC times, request IDs and revisions. Compare failed readiness with successful health to isolate database trouble. Match failures to Render events and runtime logs before assigning a cause. Missing runs are unknown. Scheduled runs may be delayed or skipped. This is sparse sampling, not proof of 99.9% uptime. Track missed intervals, save errors and real traffic separately.
