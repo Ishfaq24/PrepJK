@@ -19,15 +19,16 @@ restore(){
 if [[ "${3:-}" == rollback ]]; then
   # Refuse to remove an unrelated release if the host changed during smoke.
   [[ "$(docker inspect -f '{{index .Config.Labels "prepjk.run"}}' "$name")" == "$run" ]]
-  docker rm -f "$name"
   docker container inspect "$previous" >/dev/null || { echo "No previous release available" >&2; exit 1; }
+  docker rm -f "$name"
   restore
   exit 0
 fi
-envfile=/etc/prepjk/staging.env
+envfile=${PREPJK_ENV_FILE:-/etc/prepjk/staging.env}
 test -r "$envfile"
 docker image inspect "$image" >/dev/null
 opts=(-e GIT_SHA="${image#prepjk:}" --env-file "$envfile" -e PORT=3100 -e HOST=0.0.0.0 -e NODE_ENV=production --read-only --cap-drop ALL --security-opt no-new-privileges)
+if [[ -n "${PREPJK_NETWORK:-}" ]]; then opts+=(--network "$PREPJK_NETWORK"); fi
 docker run --rm "${opts[@]}" "$image" node audit/preflight.mjs
 # Keep the current instance running until the candidate passes database readiness.
 candidate="prepjk-check-$$"
