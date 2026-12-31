@@ -65,6 +65,10 @@ jobs:
           node audit/smoke.mjs --ci-container --after-restart
           docker save "prepjk:$GITHUB_SHA" -o image.tar
           sha256sum image.tar > image.sha256
+      - name: Verify disposable PostgreSQL backup and restore
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          node audit/restore-ci.mjs
       - name: Rehearse staging cutover and rollback on isolated PostgreSQL
         env:
           PREPJK_NETWORK: ${{ job.services.postgres.network }}
