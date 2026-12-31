@@ -227,6 +227,10 @@ test('quality checks distinguish contexts and compare actual option text across 
   const exam={name:'Test',revision:1,subjects:[{name:'Math',topics:['Addition']}]};
   const item=(id,changes={})=>({id,revision:1,status:'approved',author:'a',reviewer:'r',rights:'Original',question:{
     subject:'Math',topic:'Addition',prompt:'Choose the sum',options:['1','2','3','4'],correct:1,...changes}});
+  const variants=[1,2,3].map(n=>item(String(n),{prompt:'Add '+n+' to 1'}));
+  const patterns=readiness([...variants,variants[0],{...variants[1],status:'archived'}],[]);
+  assert.equal(patterns.templates.length,1);
+  assert.equal(patterns.templates[0].count,3);
   const first=item('a'),second=item('b',{prompt:' CHOOSE  the sum ',options:['2','1','4','3'],correct:0});
   const third=item('c',{context:'Other passage'});
   const audit=()=>readiness([first,second,third],[exam,{...exam,archived:true}]);

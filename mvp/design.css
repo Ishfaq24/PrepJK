@@ -259,3 +259,19 @@ body:has(.exam-grid) .mark{color:var(--accent)}
   .today-metrics>div:first-child{grid-column:1/-1}
   .today-panel .section-head{flex-wrap:wrap;gap:6px}
 }
+
+.more-shortcuts summary{cursor:pointer;padding:12px;color:var(--accent)}
+.more-shortcuts>div{display:flex;flex-wrap:wrap;gap:8px}
+@media(max-width:1020px){
+  .bank .actions .filter-row{flex:1 1 100%;max-width:100%}
+  .bank .actions label.desktop-filter{display:none}
+}
+@media(max-width:800px) and (min-height:560px){
+  .exam-grid .qactions{position:sticky;bottom:66px;background:var(--paper);padding:6px 0;z-index:1}
+  .exam-grid .option{scroll-margin-block:100px 190px}
+  #questions[popover] .palette{max-height:42dvh;grid-template-columns:repeat(auto-fit,minmax(42px,1fr));gap:5px}
+}
+
+@media(min-width:1021px){
+  .workspace .desk{max-height:calc(100dvh - 36px);overflow-y:auto;scroll-padding:12px}
+}

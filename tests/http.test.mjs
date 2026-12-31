@@ -130,3 +130,20 @@ test('only the configured proxy can separate authentication limits by client',as
     assert.equal((await login('192.0.2.2')).status,trustedProxy?400:429);
   }
 });
+
+test('readiness recovers even when the original database probe never returns',async t=>{
+  let calls=0;
+  const get=await serve(t,()=>++calls===1?new Promise(()=>{}):Promise.resolve(),{readyTimeout:15});
+  assert.equal((await get('ready')).status,503);
+  await new Promise(resolve=>setTimeout(resolve,70));
+  assert.equal((await get('ready')).status,200);
+  assert.equal(calls,2);
+});
+
+test('temporary connection failure is retryable without exposing database details',async t=>{
+  const get=await serve(t,()=>{throw Object.assign(Error('private host'),{code:'ECONNRESET'});});
+  const response=await get('dashboard');
+  assert.equal(response.status,503);
+  assert.equal(response.headers.get('retry-after'),'5');
+  assert.doesNotMatch(await response.text(),/private host/);
+});

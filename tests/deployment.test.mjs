@@ -61,3 +61,76 @@ test('proxy configuration requires a single address and HTTPS origin',()=>{
   assert.throws(()=>settings({TRUSTED_PROXY_IP:'127.0.0.1'}));
   assert.equal(settings({TRUSTED_PROXY_IP:'127.0.0.1',PUBLIC_ORIGIN:'https://example.org'}).trustedProxy,'127.0.0.1');
 });
+
+test('Render defaults to external binding only in production and honors HOST',()=>{
+ const env={NODE_ENV:'production',DATABASE_URL:'postgres://db/test',RENDER_EXTERNAL_URL:'https://app.onrender.com'};
+ assert.equal(settings(env).host,'0.0.0.0');
+ assert.equal(settings({...env,HOST:'127.0.0.1'}).host,'127.0.0.1');
+ assert.equal(settings({...env,NODE_ENV:'development'}).host,'127.0.0.1');
+});
+
+test('startup identifies failed stage without printing private configuration',async()=>{
+ const {spawnSync}=await import('node:child_process');
+ const run=spawnSync(process.execPath,['mvp/server.mjs'],{encoding:'utf8',env:{
+   NODE_ENV:'production',RENDER_GIT_COMMIT:'abcdef12',DATABASE_URL:'postgres://private-value@db/test'
+ }});
+ assert.equal(run.status,1);
+ const event=JSON.parse(run.stderr.trim());
+ assert.equal(event.stage,'configuration');
+ assert.equal(event.commit,'abcdef12');
+ assert.equal(event.failed,true);
+ assert.ok(event.elapsedMs>=0);
+ assert.doesNotMatch(run.stdout+run.stderr,/private-value/);
+});
+
+import {monitor} from '../audit/monitor.mjs';
+import {spawnSync} from 'node:child_process';
+
+test('Render beta blocks open registration and checkout before database startup',()=>{
+ const env={NODE_ENV:'production',RENDER_EXTERNAL_URL:'https://app.onrender.com',DATABASE_URL:'postgres://db/test'};
+ assert.equal(validateRelease({...env,INVITE_ONLY:'true'}).registration,'invitation');
+ for(const patch of [{},{INVITE_ONLY:'false'},{INVITE_ONLY:'true',RAZORPAY_KEY_ID:'rzp_test_demo',RAZORPAY_KEY_SECRET:'secret',RAZORPAY_WEBHOOK_SECRET:'hook'}]){
+   const config={...env,...patch};
+   assert.throws(()=>validateRelease(config),/INVITE_ONLY|checkout/);
+   const run=spawnSync(process.execPath,['mvp/server.mjs'],{env:config,encoding:'utf8',timeout:5000});
+   assert.equal(run.status,1);
+   assert.equal(JSON.parse(run.stderr.trim()).stage,'configuration');
+ }
+});
+
+test('monitor verifies the real app and distinguishes database failure from process failure',async t=>{
+ let down=false;
+ const server=createServer(handler(()=>{if(down)throw Error('offline')})).listen(0,'127.0.0.1');
+ t.after(()=>server.close());
+ await once(server,'listening');
+ const probe=()=>monitor('https://example.org',(url,options)=>fetch('http://127.0.0.1:'+server.address().port+new URL(url).pathname,options));
+ assert.ok((await probe()).every(check=>check.ok));
+ down=true;
+ assert.deepEqual((await probe()).map(check=>check.status),[200,200,503]);
+});
+
+test('monitor reports all failures independently without exposing response bodies',async()=>{
+ const results=await monitor('https://example.org',async url=>{
+   if(url.endsWith('/'))return new Response('private',{status:502,headers:{'cf-ray':'trace-id'}});
+   if(url.endsWith('health'))return Response.json({status:'bad'});
+   throw new DOMException('private','TimeoutError');
+ });
+ assert.equal(results[0].requestId,'trace-id');
+ assert.deepEqual(results.map(r=>r.failure),['http','content','timeout']);
+ assert.doesNotMatch(JSON.stringify(results),/private/);
+ await assert.rejects(monitor('https://example.org/path'));
+});
+
+test('staging rejects stale and missing revisions even when all routes return 200',async t=>{
+ const revision='ab'.repeat(20);
+ const server=createServer(handler(()=>{}, {revision})).listen(0,'127.0.0.1');
+ t.after(()=>server.close());
+ await once(server,'listening');
+ const request=(url,options)=>fetch('http://127.0.0.1:'+server.address().port+new URL(url).pathname,options);
+ const origin='https://example.org';
+ assert.ok((await monitor(origin,request,5000,revision)).every(r=>r.ok));
+ const stale=await monitor(origin,request,5000,'cd'.repeat(20));
+ assert.deepEqual(stale.map(r=>r.failure),[undefined,'revision','revision']);
+ const missing=await monitor(origin,async()=>Response.json({status:'ok'}),5000,revision);
+ assert.equal(missing[1].failure,'revision');
+});

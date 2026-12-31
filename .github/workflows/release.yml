@@ -22,6 +22,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: bash -n deploy/staging.sh
+      - run: bash audit/staging-test.sh
       - run: npm ci --ignore-scripts
       - name: Unit, HTTP, browser and load checks
         run: |
@@ -103,5 +104,10 @@ jobs:
           printf '%s\n' "$HOST_KEYS" > "$RUNNER_TEMP/known_hosts"
           sshcmd=(ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/known_hosts" -i "$RUNNER_TEMP/deploy-key" "$TARGET")
           "${sshcmd[@]}" docker load < image.tar
-          "${sshcmd[@]}" bash -s -- "prepjk:$GITHUB_SHA" < deploy/staging.sh
-          node audit/smoke.mjs --remote
+          run="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          "${sshcmd[@]}" bash -s -- "prepjk:$GITHUB_SHA" "$run" < deploy/staging.sh
+          if ! EXPECTED_REVISION="$GITHUB_SHA" node audit/monitor.mjs || ! node audit/smoke.mjs --remote; then
+            "${sshcmd[@]}" bash -s -- "prepjk:$GITHUB_SHA" "$run" rollback < deploy/staging.sh
+            node audit/smoke.mjs --remote
+            exit 1
+          fi

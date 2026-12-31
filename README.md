@@ -1,10 +1,14 @@
-# PrepJK — Phase 1 prototype
+# PrepJK
+
+Use Node 22.13+ and npm ci. Run npm run mvp locally. Production uses npm start with injected release variables. Render production defaults to 0.0.0.0 when RENDER_EXTERNAL_URL is present. Set HOST=0.0.0.0 explicitly for other external deployments. Inspect startup events for revision, target schema, elapsed milliseconds and last stage.
+
+## Legacy prototype
 Independent JKSSB preparation demonstration. No dependencies required; Node.js 20+.
 
 ## Run
 ```bash
 npm test
-npm start
+npm run prototype
 ```
 Open http://localhost:3000. Set PORT if needed.
 
@@ -24,7 +28,7 @@ Before moving to Phase 2, check mobile and desktop layouts, keyboard focus and E
 
 ## Phase 2 student preview
 
-Run from the project directory with Node 22.13+ and npm run mvp. Open http://127.0.0.1:3100. The default database is prepjk.sqlite in the working directory. Node may warn that SQLite is experimental. Keep this preview on localhost and use test credentials. The original npm start demo remains independent. Its local attempts are not imported.
+Run from the project directory with Node 22.13+ and npm run mvp. Open http://127.0.0.1:3100. The default database is prepjk.sqlite in the working directory. Node may warn that SQLite is experimental. Keep this preview on localhost and use test credentials. The original npm run prototype demo remains independent. Its local attempts are not imported.
 
 Register with a test email and a unique 12–256 character password. Start a sample test, answer and flag a question, then return to My tests. Resume from history, submit and review the score. Use a separate browser profile for a second account. The server stores password hashes, expires sessions after 24 hours and records the deadline as submission time on the next access after expiry. Every edit checks the saved attempt version. Retry a failed save before leaving the page. Reloading the server copy discards unconfirmed edits.
 
@@ -164,7 +168,7 @@ Startup adopts the existing tables as version 1 and installs dashboard indexes a
 ## Staging deployment
 
 1. Use Node 22.13 or newer and run npm ci --omit=dev. Set NODE_ENV=production, DATABASE_URL to an isolated staging PostgreSQL URL, and PUBLIC_ORIGIN to the exact HTTPS origin. Inject secrets at runtime. Leave HOST unset for a local proxy or use HOST=0.0.0.0 behind private container ingress. PORT defaults to 3100.
-2. Take a database snapshot before startup because the server runs migrations. Start with node mvp/server.mjs. The npm start script serves the earlier prototype.
+2. Take a database snapshot before startup because the server runs migrations. Start with node mvp/server.mjs. The npm run prototype script serves the earlier prototype.
 3. Route traffic only after GET /api/ready returns 200. Use GET /api/health for process liveness. Test sign-in, save, resume and submission through HTTPS with a staging account.
 4. Restart the process on every asset change. Production keeps public files in memory until restart. Send SIGTERM and allow 30 seconds for draining.
 5. To roll back, drain traffic and restore the previous build if compatible with the migrated schema. Otherwise keep writes paused and test snapshot recovery on a separate database before switching traffic.
@@ -203,7 +207,7 @@ Schema 5 adds beta_members. Back up before migration, check staging enrollment, 
 
 ## Invitations and support
 
-Registration stays open by default. Set INVITE_ONLY=true and restart the MVP to require a code on new accounts. Ensure an admin exists first. Existing students can still sign in. Set INVITE_ONLY=false and restart to reopen registration.
+Local development defaults to open registration. Production requires an explicit setting. Render beta requires INVITE_ONLY=true and all Razorpay credentials unset. Set INVITE_ONLY=true and restart the MVP to require a code on new accounts. Ensure an admin exists first. Existing students can still sign in. Outside Render beta, set INVITE_ONLY=false and restart to reopen registration.
 
 Admins generate codes in Invitations. Copy immediately and share privately. Anyone holding a code can redeem it once within seven days. Revoke unused codes from the list. Registration does not enroll students in analytics.
 
@@ -259,7 +263,7 @@ Use jkssb-platform as the repository root. The workflow is .github/workflows/rel
 
 ### Configuration
 
-Use deploy/staging.env.example as a template outside the repository. Set a dedicated staging PostgreSQL connection and exact HTTPS origin. Keep payment credentials unset. Choose INVITE_ONLY explicitly. A new database needs an existing admin or a controlled bootstrap before invitation-only signups can work. Run npm run preflight with deployment variables supplied by the environment or a private .env. It validates syntax without connecting. For non-container hosting inject environment variables directly and use npm run start:release. The legacy npm start command serves the prototype.
+Use deploy/staging.env.example as a template outside the repository. Set a dedicated staging PostgreSQL connection and exact HTTPS origin. Keep payment credentials unset. Choose INVITE_ONLY explicitly. A new database needs an existing admin or a controlled bootstrap before invitation-only signups can work. Run npm run preflight with deployment variables supplied by the environment or a private .env. It validates syntax without connecting. For non-container hosting inject environment variables directly and use npm run start:release. The legacy npm run prototype command serves the prototype.
 
 ### Build and deploy
 
@@ -278,3 +282,15 @@ A failed candidate leaves the existing service in place but migrations may alrea
 By default the login limiter uses the immediate socket peer. If a single controlled reverse proxy fronts the app, set TRUSTED_PROXY_IP to that peer's exact address as observed by Node and configure PUBLIC_ORIGIN. The proxy must overwrite X-Real-IP with one verified client address. Restrict access to the application port to that proxy. Never enable this option for a shared or untrusted peer. Missing, malformed and multiple addresses use the peer limit. Validate the actual path in staging. Limits remain per process.
 
 Backup readers support consecutive schema histories through version 10. Restore older snapshots to a new target, verify row counts and compare representative submitted scores. Backups from newer builds must be restored using a compatible build. Legacy SQLite without a migration ledger is supported by the SQLite restore path.
+
+### Read-only availability checks
+
+Set SMOKE_ORIGIN to the exact staging HTTPS origin without a trailing slash. Run npm run --silent monitor from an external runner every minute. Each invocation checks the homepage, health and database readiness concurrently with a ten-second timeout per route. Retain the JSON output for latency, status, failure category and request IDs. Exit 1 indicates a failed probe and exit 2 indicates invalid configuration. Alert on nonzero exits and missing samples. Scheduling and alert delivery require external setup. This check does not submit answers or measure save failures.
+
+### Staging cutover and recovery
+
+The staging workflow passes the commit SHA to the container and checks X-PrepJK-Revision on health and readiness before the external smoke test. For a manual monitor run, set EXPECTED_REVISION to the full 40-character SHA to enforce the same check. Without it the monitor reports the revision when available.
+
+Run bash audit/staging-test.sh on Linux for simulated Docker failures. Before real staging, take a database snapshot and confirm the previous image accepts the target schema. A candidate runs migrations against staging before traffic switches. Container recovery cannot reverse migrations.
+
+A failed replacement triggers an attempt to restore the previous container. The workflow also requests rollback on an external check failure, restricted to its own run label. On first deployment there is no previous container to restore. Check the workflow logs and both probes after any failure, especially if SSH disconnected. A recovered deployment still fails the workflow so the rejected revision is visible.
