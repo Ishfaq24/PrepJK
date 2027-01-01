@@ -15,10 +15,12 @@ export async function reviewBatch(api,items,action,note=''){
     throw Error('Select up to 20 eligible questions.');
   if(field&&(!note.trim()||note.trim().length>(field==='rights'?500:1000)))
     throw Error('Enter a valid '+(field==='rights'?'usage rights reference.':'revision request.'));
+  if(action==='approve'&&items.some(i=>![0,1,2,3].includes(i.reviewAnswer)))
+    throw Error('Choose an answer for every selected question.');
   const saved=[],failed=[];
   for(const item of items){
     try{
-      saved.push(await api('/bank/'+item.id,{action,revision:item.revision,...(field?{[field]:note.trim()}:{})}));
+      saved.push(await api('/bank/'+item.id,{action,revision:item.revision,...(action==='approve'?{reviewAnswer:item.reviewAnswer}:{}),...(field?{[field]:note.trim()}:{})}));
     }catch(error){
       if(![400,403,404,409].includes(error.status))
         return {saved,failed,uncertain:item.id};
@@ -35,8 +37,9 @@ export async function openBank(view,api,run,esc,filterRow){
   const control=(action,label)=>`<button type="button" class="btn ${['approve','new','submit'].includes(action)?'':'outline'}" data-bank="${action}">${label}</button>`;
   const refresh=()=>openBank(view,api,run,esc,filterRow);
   const change=async(item,action,extra={})=>{
-    await api('/bank/'+item.id,{revision:item.revision,action,...extra});
+    const result=await api('/bank/'+item.id,{revision:item.revision,action,...extra});
     await refresh();
+    if(result.disagreement)view.querySelector('#decision').textContent='Answer mismatch. Returned to the author for correction.';
   };
   function editor(item){
     const q=item?.question??{};
@@ -88,7 +91,7 @@ export async function openBank(view,api,run,esc,filterRow){
   }
   view.innerHTML=`<section class="bank"><div class="section-head"><h1>Question bank</h1>
     ${canCreate?control('import','Import CSV')+control('new','New question'):''}</div>
-    <p class="muted">A second person must approve each question. Approval keeps it in the bank until a mock is published.</p>
+    <p class="muted">Choose your answer independently. A mismatch returns the question to its author. Approval keeps it in the bank until a mock is published.</p>
     <div class="actions"><label>Filter by status <select>
     <option value="">All questions</option><option value="draft">Draft</option><option value="review">In review</option>
     <option value="approved">Approved</option><option value="archived">Archived</option></select></label>
@@ -150,11 +153,11 @@ export async function openBank(view,api,run,esc,filterRow){
         <span class="tag">${item.status==='review'?'In review':item.status} · v${item.revision}</span>
         <p class="muted">${esc(q.subject)} / ${esc(q.topic)} · ${q.difficulty||'unrated'}</p>${renderContext(q)}<h3>${esc(q.prompt)}</h3>
         <ol type="A">${q.options.map((text,i)=>`<li>${esc(text)}${i===q.correct?' <strong>· Correct</strong>':''}</li>`).join('')}</ol>
-        <p>${esc(q.explanation)}</p><p class="muted">Source · ${esc(q.source)}</p>
+        ${q.explanation?'<p>'+esc(q.explanation)+'</p>':''}<p class="muted">Source · ${esc(q.source)}</p>
         ${item.feedback?`<p class="notice">Requested changes · ${esc(item.feedback)}</p>`:''}
         ${item.rights?'<p>Usage rights &mdash; '+esc(item.rights)+'</p>':item.status==='approved'?'<p>Usage rights need review before reuse.</p>':''}
-        ${item.actions.includes('approve')?'<label>Usage rights reference<input data-rights required maxlength="500" placeholder="Original work, licence URL or permission record"></label>':''}
-        <div class="actions">${item.actions.map(action=>control(action,labels[action])).join('')}${control('history','Revision history')}</div>
+        ${item.actions.includes('approve')?`<label>Your independent answer<select data-answer required><option value="">Choose an answer</option>${letters.map((l,i)=>'<option value="'+i+'">'+l+'</option>').join('')}</select></label><label>Usage rights reference<input data-rights required maxlength="500" placeholder="Original work, licence URL or permission record"></label>`:''}
+        <div class="actions">${item.actions.map(action=>control(action,labels[action])).join('')}${item.actions.includes('approve')?'':control('history','Revision history')}</div>
         <div class="history"></div>
         </article>`;
     }).join('')||'<p class="spaced">No questions in this view.</p>';
@@ -194,13 +197,24 @@ export async function openBank(view,api,run,esc,filterRow){
         get('#decision').textContent='Complete the field above before continuing.';
         return note.focus();
       }
+      if(mode==='approve'){
+        for(const item of batch){
+          const choice=get('[data-item="'+item.id+'"] [data-answer]');
+          if(!choice.reportValidity())return;
+          item.reviewAnswer=Number(choice.value);
+        }
+      }
       if(!confirm(labels[mode]+' for '+batch.length+' questions? Each change is recorded separately.'))return;
       return run(async()=>{
         const result=await reviewBatch(api,batch,mode,note.value);
-        for(const item of result.saved)items[items.findIndex(i=>i.id===item.id)]=item;
+        for(const item of result.saved){
+          const index=items.findIndex(i=>i.id===item.id);
+          if(!canCreate)items.splice(index,1);
+          else items[index]=item;
+        }
         note.value='';
         render();
-        get('#decision').textContent=[result.saved.length+' updated. '+result.failed.length+' rejected.',...result.failed,
+        get('#decision').textContent=[result.saved.length+' updated. '+result.failed.length+' rejected. '+result.saved.filter(i=>i.disagreement).length+' returned for answer mismatch.',...result.failed,
           result.uncertain?'Stopped at '+result.uncertain.slice(0,8)+'. Refresh to verify before retrying.':''].join('\n');
       });
     }
@@ -215,16 +229,18 @@ export async function openBank(view,api,run,esc,filterRow){
       const input=e.target.closest('article').querySelector('[data-rights]');
       input.value=input.value.trim();
       if(!input.reportValidity())return;
-      return run(()=>change(item,action,{rights:input.value}));
+      const choice=e.target.closest('article').querySelector('[data-answer]');
+      if(!choice.reportValidity())return;
+      return run(()=>change(item,action,{rights:input.value,reviewAnswer:Number(choice.value)}));
     }
     if(action==='history'){
       const area=e.target.closest('article').querySelector('.history');
       if(area.childElementCount)return area.replaceChildren();
       return run(async()=>{
         const rows=await api('/bank/'+item.id+'/history');
-        area.innerHTML=rows.map(({revision,event,changed,question:q})=>
+        area.innerHTML=rows.map(({revision,event,changed,feedback,question:q})=>
           `<details><summary>v${revision} · ${esc(event)} · ${new Date(changed).toLocaleString()}</summary>
-          ${renderContext(q)}<p>${esc(q.prompt)}</p><p>Key · ${letters[q.correct]}. ${esc(q.options[q.correct])}</p><p>${esc(q.explanation)}</p></details>`).join('');
+          ${feedback?'<p>'+esc(feedback)+'</p>':''}${renderContext(q)}<p>${esc(q.prompt)}</p><p>Key · ${letters[q.correct]}. ${esc(q.options[q.correct])}</p><p>${esc(q.explanation)}</p></details>`).join('');
       });
     }
     if(action==='edit')return editor(item);

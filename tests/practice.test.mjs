@@ -50,7 +50,10 @@ test('one daily attempt per account per IST day, including simultaneous starts',
   const plan=await call('/practice');
   assert.equal(plan.sessions[0].count,10);
   assert.doesNotMatch(JSON.stringify(plan),/"correct"|"options"|"prompt"/);
+  const quizCount=async()=>(await call('/progress/today')).quizCount;
+  assert.equal(await quizCount(),10);
   const [a,b]=await Promise.all([daily(),daily()]);
+  assert.equal(await quizCount(),0);
   assert.equal(a.id,b.id);
   assert.equal((await db.all('SELECT id FROM attempts')).length,1);
   const other=await account('other@example.org');
@@ -58,7 +61,9 @@ test('one daily attempt per account per IST day, including simultaneous starts',
   assert.notEqual((await other('/practice',{mode:'daily'})).id,a.id);
   await call('/attempts/'+a.id+'/submit',{seq:0});
   assert.equal((await daily()).id,a.id);
+  assert.equal(await quizCount(),0);
   advance(10000);
+  assert.equal(await quizCount(),10);
   assert.notEqual((await daily()).id,a.id);
 });
 test('graded daily answers feed progress and become due in the next revision session',async t=>{
@@ -148,4 +153,20 @@ test('daily summary reflects personal goals and graded work without exposing ans
   const other=await account('fresh@example.org');
   const fresh=await other('/progress/today');
   assert.deepEqual([fresh.target,fresh.streak,fresh.focus],[10,0,null]);
+});
+
+test('review counts distinguish overdue from due today at IST midnight',()=>{
+  const history=[answered(0,'incorrect')];
+  const today=selectPractice([q],history,start+day);
+  assert.deepEqual([today.due,today.overdue,today.missedDue],[1,0,1]);
+  const later=selectPractice([q],history,start+2*day);
+  assert.deepEqual([later.due,later.overdue,later.missedDue],[1,1,1]);
+});
+
+test('focus ranks repeated mistakes before an isolated miss',async()=>{
+  const {focusPlans}=await import('../mvp/practice.mjs');
+  const pool=[q,...[1,2,3,4].map(i=>({...q,id:String(i),topic:'Division'}))];
+  const rows=pool.map((q,i)=>({q,state:i===4?'correct':'incorrect'}));
+  const plans=focusPlans(pool,[{submittedAt:start,result:{rows}}],start);
+  assert.deepEqual(plans.map(p=>p.topic),['Division','Addition']);
 });

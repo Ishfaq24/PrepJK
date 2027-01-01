@@ -70,7 +70,7 @@ test('custom question correction creates an auditable revision without changing 
   const draft=await admin('/bank',{question:{subject:'Math',topic:'Addition',prompt:'1 + 1?',options:['2','3','4','5'],correct:1,source:'Test',explanation:'Incorrect fixture'}});
   const bank='/bank/'+draft.id;
   await admin(bank,{action:'submit',revision:1});
-  await reviewer(bank,{action:'approve',revision:2,rights:'Original test fixture'});
+  await reviewer(bank,{action:'approve',revision:2,reviewAnswer:1,rights:'Original test fixture'});
   const mock=await admin('/mocks',{action:'save',title:'Math',ids:[draft.id],marks:1,minutes:5,penalty:0});
   await admin('/mocks/'+mock.id,{action:'publish',revision:1});
   const a=await student('/attempts',{testId:mock.id,revision:2});
@@ -85,6 +85,8 @@ test('custom question correction creates an auditable revision without changing 
   assert.equal((await admin('/mocks'))[0].questions[0].correct,1);
   assert.equal((await admin('/mocks'))[0].correctionCount,1);
   await admin('/mocks/'+mock.id,{action:'unpublish',revision:2});
+  await assert.rejects(admin('/mocks/'+mock.id,{action:'save',revision:3,title:'Math',ids:[draft.id],marks:1,minutes:5,penalty:0}),/approved questions/);
+  await reviewer(bank,{action:'approve',revision:4,reviewAnswer:0,rights:'Original test fixture'});
   await admin('/mocks/'+mock.id,{action:'save',revision:3,title:'Math',ids:[draft.id],marks:1,minutes:5,penalty:0});
   const updated=await admin('/mocks/'+mock.id,{action:'publish',revision:4});
   assert.equal(updated.questions[0].correct,0);

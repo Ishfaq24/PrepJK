@@ -89,3 +89,49 @@ test('GK drafts fill Constable quotas only in a simulated reviewed bank',async t
  assert.deepEqual(shortages,[]);
  assert.ok(matchesConstable(rows.filter(r=>ids.includes(r.id)).map(r=>r.question)));
 });
+
+test('legacy beta correction retains IDs, requires review and survives repeat imports',async t=>{
+ const {DatabaseSync}=await import('node:sqlite');
+ const {queueCorrections,priorIds}=await import('../mvp/beta-corrections.mjs');
+ const {importDrafts}=await import('../mvp/seed-beta.mjs');
+ const {papers}=await import('../mvp/beta-papers.mjs');
+ const {checkAnswer}=await import('../mvp/answer-check.mjs');
+ const db=new DatabaseSync(':memory:');
+ t.after(()=>db.close());
+ db.exec("CREATE TABLE question_versions(id TEXT,revision INTEGER,actor TEXT,changed INTEGER,event TEXT,state TEXT,PRIMARY KEY(id,revision))");
+ const insert=db.prepare('INSERT INTO question_versions VALUES (?,?,?,?,?,?)');
+ for(const {id,revision,...question} of papers().flatMap(p=>p.questions)){
+   if(!priorIds.has(id)&&!question.prompt.includes('eagles'))continue;
+   const key=priorIds.get(id)??id;
+   if(question.topic==='Clocks'){
+     question.prompt='What is the smaller angle in degrees between the hands at 10:20?';
+     question.options=['198','190','189','187'];
+   }else if(question.topic==='Vocabulary'){
+     question.prompt='Which meaning is closest to “anxious”?';
+     question.options=['worried','tired','unwilling','keen'];
+   }else{
+     const index=question.options.indexOf('seeing');
+     question.options[index<0?(question.correct+1)%4:index]='seing';
+   }
+   insert.run(key,1,'a',1,'beta-import',JSON.stringify({id:key,revision,question,author:'a',status:'approved'}));
+ }
+ const before=db.prepare('SELECT * FROM question_versions WHERE revision=1').all();
+ assert.equal(queueCorrections(db).length,8);
+ assert.deepEqual(queueCorrections(db),[]);
+ assert.deepEqual(db.prepare('SELECT * FROM question_versions WHERE revision=1').all(),before);
+ const dest=await database(':memory:');
+ t.after(()=>dest.close());
+ dest.run("INSERT INTO users VALUES ('a','author@example.org','s','h','author')");
+ for(const r of db.prepare('SELECT * FROM question_versions').all()){
+   dest.run('INSERT INTO question_versions(id,revision,actor,changed,event,state) VALUES (?,?,?,?,?,?)',r.id,r.revision,r.actor,r.changed,r.event,r.state);
+   if(r.revision===2){
+     const item=JSON.parse(r.state);
+     assert.equal(item.status,'review');
+     assert.equal(item.reviewer,undefined);
+     assert.equal(checkAnswer(item.question)?.issue,null);
+   }
+ }
+ assert.equal(await importDrafts(dest,'a'),507);
+ assert.equal(await importDrafts(dest,'a'),0);
+ assert.equal(dest.one('SELECT COUNT(DISTINCT id) AS n FROM question_versions').n,515);
+});

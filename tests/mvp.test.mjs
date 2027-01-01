@@ -44,6 +44,9 @@ test('no key leakage, stale updates rejected, score and deadline server owned',a
   const [first,second]=await Promise.all([finish(),finish()]);
   assert.deepEqual(first,second);
   assert.equal(first.result.score,0.75);
+  assert.deepEqual(first.marking,{marks:1,penalty:0.25});
+  assert.equal(first.elapsedSeconds,0);
+  assert.equal(a.marking,undefined);
   assert.equal((await call('PUT',path,edit)).result.score,0.75);
   assert.equal((await call('GET','/dashboard')).history.length,1);
 });
@@ -52,6 +55,7 @@ test('late writes cannot alter answers, sessions expire',async t=>{
   setTime(a.deadline+1);
   const result=await call('PUT',path,{seq:0,responses:{q1:1},index:0,review:[]});
   assert.equal(result.submittedAt,a.deadline);
+  assert.equal(result.elapsedSeconds,24*60);
   assert.equal(result.result.score,0);
   setTime(86401000);
   await assert.rejects(call('GET',path),{status:401});

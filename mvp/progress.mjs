@@ -20,8 +20,36 @@ const counts=()=>({correct:0,incorrect:0,unanswered:0,answered:0,accuracy:null})
 export function summarize(attempts,bookmarks){
   const total=counts(),subjects=new Map(),topics=new Map(),latest=new Map();
   const saved=[],trend=[];
-  for(const {id,title,submittedAt,result} of attempts.filter(a=>a.result).sort((a,b)=>b.submittedAt-a.submittedAt)){
-    trend.push({id,title,submittedAt,score:result.score,max:result.max,
+  const newer=new Map(),timed=new Map();
+  for(const {id,title,startedAt,deadline,mockKey,submittedAt,result} of attempts.filter(a=>a.result).sort((a,b)=>b.submittedAt-a.submittedAt)){
+    const rows=result.rows??[];
+    for(const {q,state,timeMs} of rows){
+      if(!topicOf(q)||!Number.isSafeInteger(timeMs)||timeMs<1000||!(deadline>startedAt))continue;
+      const key=topicId(q);
+      if(!timed.has(key))timed.set(key,{subject:q.subject,topic:topicOf(q),ms:0,budget:0,over:0,...counts()});
+      const group=timed.get(key);
+      const allowance=(deadline-startedAt)/rows.length;
+      group.ms+=timeMs;
+      group.budget+=allowance;
+      if(timeMs>allowance)group.over++;
+      tally(group,state);
+    }
+    const answered=rows.filter(r=>r.state!=='unanswered').length;
+    const elapsed=Math.min(submittedAt,deadline)-startedAt;
+    let pace=null;
+    if(answered&&Number.isFinite(startedAt)&&Number.isFinite(deadline)&&elapsed>=1000){
+      pace={answered,total:rows.length,seconds:Math.max(1,Math.round(elapsed/1000/answered)),
+        budget:Math.round((deadline-startedAt)/1000/rows.length),
+        accuracy:Math.round(100*rows.filter(r=>r.state==='correct').length/answered)};
+      if(mockKey){
+        const recent=newer.get(mockKey);
+        if(recent&&Math.min(recent.answered,answered)>=5&&recent.total===pace.total){
+          recent.change={seconds:recent.seconds-pace.seconds,accuracy:recent.accuracy-pace.accuracy};
+        }
+        newer.set(mockKey,pace);
+      }
+    }
+    trend.push({id,title,submittedAt,pace,score:result.score,max:result.max,
       percent:Math.round(100*result.score/result.max)});
     for(const {q,state,chosen} of result.rows??[]){
       tally(total,state);
@@ -42,7 +70,16 @@ export function summarize(attempts,bookmarks){
   const missed=[...latest.values()].filter(x=>x.state==='incorrect').map(x=>x.entry);
   const weak=[...topics.values()].filter(t=>t.incorrect>0)
     .sort((a,b)=>a.correct/a.answered-b.correct/b.answered||b.incorrect-a.incorrect);
-  return {total,subjects:[...subjects.values()],weak,trend,missed,saved};
+  const topicPace=[...timed.values()].map(({ms,budget,...t})=>{
+    const visits=t.answered+t.unanswered;
+    const advice=visits<3?'Collect more timed examples.':
+      t.unanswered>=visits/2?'Try a short untimed set before your next mock.':
+      ms>budget&&t.accuracy>=80?'Keep your accuracy. Flag long questions and return on a second pass.':
+      ms>budget?'Review the method, then practise with a time limit.':
+      t.accuracy<60?'Use some of your spare time to check each answer.':'Keep this pace.';
+    return {...t,visits,seconds:Math.round(ms/visits/1000),budgetSeconds:Math.round(budget/visits/1000),advice};
+  }).sort((a,b)=>b.over-a.over||b.seconds-a.seconds);
+  return {topicPace,total,subjects:[...subjects.values()],weak,trend,missed,saved};
 }
 
 const dayMs=86400000;

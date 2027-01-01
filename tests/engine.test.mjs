@@ -3,6 +3,27 @@ import assert from 'node:assert/strict';
 import {tests} from '../src/questions.mjs';
 import {startAttempt,answer,toggleReview,remaining,isExpired,submit,evaluate,restore} from '../src/engine.mjs';
 const t=tests[0], now=1000;
+
+test('120-question scores match integer hundredths for every correct, incorrect and blank count',()=>{
+  const questions=Array.from({length:120},(_,i)=>({...t.questions[0],id:'item'+i,correct:1}));
+  for(const [marks,penalty] of [[100,25],[125,33]]){
+    const paper={...t,questions,marks:marks/100,penalty:penalty/100};
+    const attempt=startAttempt(paper,now);
+    for(let right=0;right<=120;right++){
+      attempt.responses=Object.fromEntries(questions.slice(0,right).map(q=>[q.id,1]));
+      for(let wrong=0;wrong<=120-right;wrong++){
+        if(wrong)attempt.responses[questions[right+wrong-1].id]=0;
+        const result=evaluate(paper,attempt);
+        assert.equal(result.score,(right*marks-wrong*penalty)/100);
+        assert.equal(result.max,120*marks/100);
+        assert.equal(result.correct,right);
+        assert.equal(result.incorrect,wrong);
+        assert.equal(result.unanswered,120-right-wrong);
+        assert.equal(result.accuracy,right+wrong?Math.round(100*right/(right+wrong)):0);
+      }
+    }
+  }
+});
 test('scoring: correct, wrong, unanswered and negative marking',()=>{let a=startAttempt(t,now);a=answer(a,t,t.questions[0].id,1,now);a=answer(a,t,t.questions[1].id,0,now);const r=evaluate(t,a);assert.equal(r.score,.75);assert.equal(r.correct,1);assert.equal(r.incorrect,1);assert.equal(r.unanswered,22);assert.equal(r.accuracy,50);});
 test('clear answer and review toggle',()=>{let a=startAttempt(t,now);a=answer(a,t,'q1',1,now);a=answer(a,t,'q1',null,now);assert.deepEqual(a.responses,{});a=toggleReview(a,'q1',now);assert.deepEqual(a.review,['q1']);assert.deepEqual(toggleReview(a,'q1',now).review,[]);});
 test('deadline is stable across restore and rejects late response',()=>{const a=startAttempt(t,now);const b=restore(JSON.stringify(a),tests);assert.equal(b.deadline,a.deadline);assert.equal(remaining(b,b.deadline-1001),2);assert.equal(isExpired(b,b.deadline),true);assert.equal(answer(b,t,'q1',1,b.deadline),b);});

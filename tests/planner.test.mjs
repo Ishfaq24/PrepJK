@@ -60,7 +60,7 @@ test('CSV difficulty, independent approval, plan validation and publication',asy
   const [draft]=(await admin('/bank')).items;
   assert.equal(draft.question.difficulty,'hard');
   await admin('/bank/'+draft.id,{action:'submit',revision:1});
-  await reviewer('/bank/'+draft.id,{action:'approve',revision:2,rights:'Original test fixture'});
+  await reviewer('/bank/'+draft.id,{action:'approve',revision:2,reviewAnswer:draft.question.correct,rights:'Original test fixture'});
   const plan=[quota('hard')];
   const ids=generate((await admin('/bank')).items,null,plan);
   const body={action:'save',title:'Practice',minutes:10,marks:1,penalty:0.25,ids,plan};
@@ -83,7 +83,7 @@ test('Constable preset enforces distinct section quotas, duration and marks on t
   const {compose}=await import('../mvp/mocks.mjs');
   const bank=constable.sections.flatMap(([subject,count,alias])=>Array.from({length:count},(_,i)=>{
     const id=subject+i;
-    return {id,revision:1,status:'approved',author:'a',reviewer:'r',rights:'Original',question:{
+    return {id,revision:1,status:'approved',author:'a',reviewer:'r',reviewAnswer:0,rights:'Original',question:{
       subject:alias,topic:'Fixture',prompt:id,options:['a','b','c','d'],correct:0,source:'Fixture',explanation:'Example'}};
   }));
   const db={all:async()=>bank.map(row=>({state:JSON.stringify(row)}))};

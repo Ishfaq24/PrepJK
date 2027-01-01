@@ -55,6 +55,7 @@ export function selectPractice(pool,history,now){
     if(state?.due>today)upcoming.set(state.due,(upcoming.get(state.due)||0)+1);
   }
   return {daily,adaptive:items.filter(i=>i.priority<3).slice(0,10).map(i=>i.q),
+    overdue:due.filter(i=>i.state.due<today).length,missedDue:due.filter(i=>!i.state.correct).length,
     revision:due.slice(0,10).map(i=>i.q),due:due.length,
     upcoming:[...upcoming].sort(([a],[b])=>a-b).map(([day,count])=>({date:dayLabel(day),count}))};
 }
@@ -103,7 +104,9 @@ export function focusPlans(pool,history,now){
     const selected=questions.sort((a,b)=>priority(a)-priority(b)).slice(0,5);
     plans.push({key,subject,topic,wrong,answered:seen.size,count:selected.length,questions:selected});
   }
-  return plans.sort((a,b)=>b.wrong/b.answered-a.wrong/a.answered||b.wrong-a.wrong);
+  // One miss should not displace a recurring problem on similar error rates.
+  const priority=p=>p.wrong/(p.answered+2);
+  return plans.sort((a,b)=>priority(b)-priority(a)||b.wrong-a.wrong);
 }
 
 export async function practice(db,owner,mode,now,focus){

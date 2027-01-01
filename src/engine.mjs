@@ -25,7 +25,7 @@ export function evaluate(test,a){
  return {q,chosen,state};
  });
  const score=Math.round((correct*test.marks-incorrect*test.penalty)*100)/100;
- return {correct,incorrect,unanswered,score,max:test.questions.length*Math.round(test.marks*100)/100,accuracy:correct+incorrect?Math.round(correct/(correct+incorrect)*100):0,subjects,rows};
+ return {correct,incorrect,unanswered,score,max:test.questions.length*Math.round(test.marks*100)/100,accuracy:correct+incorrect?Math.round(correct*100/(correct+incorrect)):0,subjects,rows};
 }
 function validTest(t) {
  if (!t || typeof t.id !== 'string' || !Number.isInteger(t.revision) ||

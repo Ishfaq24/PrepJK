@@ -1,6 +1,14 @@
+import {revisionFeedback} from './reports-ui.mjs';
 import {mountChart} from './chart.mjs';
 import {renderContext} from './formats.mjs';
 const rate=n=>n===null?'—':n+'%';
+export function paceSummary(pace){
+  if(!pace)return '';
+  const {answered,total,seconds,budget,accuracy,change}=pace;
+  const signed=n=>n>0?'+'+n:String(n);
+  const delta=change?`<br>Since the previous timed attempt on this version: ${signed(change.seconds)} s per answer, ${signed(change.accuracy)} percentage points in accuracy.`:'';
+  return `<p class="muted">${answered}/${total} answered · ${accuracy}% accuracy · ${seconds} s per answer · ${budget} s budget per question${delta}</p>`;
+}
 function comparison(data,subject){
   const row=data.study.subjectWeeks?.find(w=>w.subject===subject);
   if(!row)return 'No answers in the last 14 days';
@@ -27,7 +35,7 @@ export async function openProgress(view,api,esc,initial,run){
       <p class="muted">Accuracy counts answered questions only. Each completed attempt contributes once.</p>
     </section>
     ${data.focus?.length?`<section class="card spaced"><h2>Recommended practice</h2>
-      <p>Based on your latest answers to up to 10 distinct questions per topic. One minute per question, +1 correct, -0.25 wrong. Starts or resumes a graded session.</p>
+      <p>Based on your latest answers to up to 10 distinct questions per topic. Repeated mistakes carry more weight. One minute per question, +1 correct, -0.25 wrong. Starts or resumes a graded session.</p>
       ${data.focus.map(t=>`<article class="spaced"><strong>${esc(t.topic)}</strong> &middot; ${esc(t.subject)}
         <p>${t.wrong} of ${t.answered} incorrect${t.answered<5?' &middot; Limited evidence':''}</p>
         <button class="btn" data-do="drill" data-id="focus" data-focus="${esc(t.key).replaceAll('"','&quot;')}">Practise this topic (${t.count})</button></article>`).join('')}
@@ -41,10 +49,17 @@ export async function openProgress(view,api,esc,initial,run){
       ${weak.length?'<p class="muted">Topics with mistakes, lowest accuracy first. A single answer gives limited evidence.</p>':'<p>No mistakes recorded for tagged topics.</p>'}
       ${weak.map(t=>`<p><strong>${esc(t.topic)}</strong> · ${esc(t.subject)} · ${t.incorrect} wrong out of ${t.answered} answered (${t.accuracy}% correct)</p>`).join('')}
     </section>
+    ${data.topicPace?.length?`<section class="card spaced"><h2>Time by topic</h2>
+      <p class="muted">Visible time includes revisits and skips. Hidden tabs and submission dialogs are excluded. Accuracy counts answers only. Only recorded times of at least one second are shown.</p>
+      ${data.topicPace.map(t=>`<article class="spaced"><h3>${esc(t.topic)} · ${esc(t.subject)}</h3>
+        <p>${t.seconds} s average · ${t.budgetSeconds} s average budget · ${t.over} of ${t.visits} over budget</p>
+        <p>${t.answered?rate(t.accuracy)+' accuracy':'No answers'} · ${t.unanswered} skipped</p>
+        <p class="muted">${esc(t.advice)}</p></article>`).join('')}
+    </section>`:''}
     <section class="card spaced"><h2>Score history</h2>
-      <p class="muted">Newest first. Percentages include penalties and can fall below zero.</p>
+      <p class="muted">Newest first. Scores include penalties. Pace divides elapsed time, including breaks and skipped questions, by answers given. The budget divides the time limit by all questions. Comparisons require five answers on each attempt.</p>
       ${trend.map(t=>`<div class="performance">
-        <div><b>${esc(t.title)}</b><p class="muted">${new Date(t.submittedAt).toLocaleString()}</p></div>
+        <div><b>${esc(t.title)}</b><p class="muted">${new Date(t.submittedAt).toLocaleString()}</p>${paceSummary(t.pace)}</div>
         <strong>${t.score} / ${t.max} (${t.percent}%)</strong>
         <button class="btn outline" data-do="open" data-id="${t.id}">Review</button></div>`).join('')}
     </section>`;
@@ -69,8 +84,30 @@ export async function openProgress(view,api,esc,initial,run){
       <div class="actions">${[['progress','Overview'],['study','Study plan'],['missed','Revise mistakes ('+missed.length+')'],['saved','Bookmarks ('+saved.length+')']].map(([key,label])=>
         `<button class="btn ${key===tab?'':'outline'}" data-tab="${key}" aria-pressed="${key===tab}">${label}</button>`).join('')}</div>
       ${tab==='study'?studyView(data.study,esc):tab==='progress'?overview():queue(tab==='saved'?saved:missed,tab==='saved')}`;
+    if((tab==='missed'&&missed.length)||(tab==='saved'&&saved.length)){
+      const entries=tab==='saved'?saved:missed;
+      const cards=[...root.querySelectorAll('article[data-index]')];
+      const label=document.createElement('label');
+      label.textContent=tab==='saved'?'Filter bookmarks by subject':'Filter mistakes by subject';
+      const select=document.createElement('select');
+      select.id=tab==='saved'?'bookmark-subject':'mistake-subject';
+      select.add(new Option('All subjects ('+entries.length+')',''));
+      for(const subject of new Set(entries.map(item=>item.q.subject)))
+        select.add(new Option(subject,subject));
+      select.onchange=()=>cards.forEach(card=>{
+        card.hidden=!!select.value&&entries[card.dataset.index].q.subject!==select.value;
+      });
+      label.append(select);
+      cards[0].before(label);
+    }
     if(tab==='study'){
       const form=root.querySelector('#daily-goal');
+      const suggestion=root.querySelector('#suggest-goal');
+      if(suggestion)suggestion.onclick=()=>{
+        form.elements.target.value=suggestion.dataset.target;
+        form.elements.target.focus();
+        form.querySelector('[role=status]').textContent='Save target to apply this suggestion.';
+      };
       form.onsubmit=e=>{
         e.preventDefault();
         const target=form.elements.target.valueAsNumber;
@@ -95,8 +132,8 @@ export async function openProgress(view,api,esc,initial,run){
       const card=b.closest('article');
       const {q}=(card.hasAttribute('data-saved')?saved:missed)[card.dataset.index];
       for(const option of card.querySelectorAll('[data-choice]'))option.disabled=true;
-      const correct=Number(b.dataset.choice)===q.correct;
-      card.querySelector('[role=status]').innerHTML=`<p><strong>${correct?'Correct.':'Correct answer: '+esc(q.options[q.correct])}</strong></p><p>${esc(q.explanation)}</p>`;
+      const feedback=revisionFeedback(q,Number(b.dataset.choice));
+      card.querySelector('[role=status]').innerHTML=`<p><strong>${esc(feedback)}</strong></p><p>${esc(q.explanation)}</p>`;
     }
   };
   root.addEventListener('bookmarkchange',e=>{
@@ -113,9 +150,14 @@ export async function openProgress(view,api,esc,initial,run){
       const index=saved.findIndex(item=>keyOf(item)===key);
       if(index!==-1)saved.splice(index,1);
       if(fromSaved){
-        card.remove();
-        root.querySelectorAll('[data-saved]').forEach((item,i)=>{item.dataset.index=i;});
-        if(!saved.length)render('saved');
+        const subject=root.querySelector('#bookmark-subject')?.value;
+        render('saved');
+        const filter=root.querySelector('#bookmark-subject');
+        if(filter){
+          if(subject&&saved.some(item=>item.q.subject===subject))filter.value=subject;
+          filter.onchange();
+          filter.focus();
+        }else root.querySelector('[data-tab=saved]').focus();
       }
     }
     root.querySelector('[data-tab=saved]').textContent='Bookmarks ('+saved.length+')';
@@ -147,7 +189,7 @@ function scheduleView(plan,esc){
     <h2>Your next seven days</h2>
     <p>You reached your current target on ${met} of the last 7 days.</p>
     <p class="muted">Review due questions first, then practise a focus topic. Extra reviews carry forward. This forecast changes as you answer questions. Dates follow India time.</p>
-    ${plan.reviews.due?`<p class="spaced"><strong>${plan.reviews.due} due now</strong> &middot; Review up to 10 per session.</p>
+    ${plan.reviews.due?`<p class="spaced"><strong>${plan.reviews.due} due now</strong> · ${plan.reviews.overdue??0} overdue · ${plan.reviews.missedDue??0} previously missed. Review up to 10 per session.</p>
       <button class="btn" data-do="practice">Open revision sessions</button>`:''}
     ${days.map(({date,revise,practice,focus},i)=>`<div class="plan-day">
       <strong>${i?new Date(date).toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short',timeZone:'UTC'}):'Today'}</strong>
@@ -161,12 +203,16 @@ function scheduleView(plan,esc){
 function studyView(plan,esc){
   const {daily,target,streak,best,mastery,recommendations,week}=plan;
   const today=daily.at(-1).count;
+  const activeDays=daily.slice(-7).filter(d=>d.count>0);
+  const suggested=activeDays.length?Math.min(300,Math.ceil(activeDays.reduce((sum,d)=>sum+d.count,0)/activeDays.length)):0;
   const delta=week.every(w=>w.answered)?week[0].accuracy-week[1].accuracy:null;
   return `<section class="card study">
     <div class="section-head"><h2>Today’s practice</h2><strong>${today} / ${target} questions</strong></div>
     <progress value="${Math.min(today,target)}" max="${target}" aria-label="Daily progress"></progress>
     <p>${today>=target?'Daily target reached.':(target-today)+' more distinct questions to reach your target.'}</p>
-    <form id="daily-goal" class="actions"><label>Daily target <input name="target" type="number" min="1" max="300" step="1" required value="${target}"></label>
+    ${suggested?`<p>Based on your average across ${activeDays.length} active ${activeDays.length===1?'day':'days'} in the last week.</p>
+    <button type="button" id="suggest-goal" class="btn outline" data-target="${suggested}">Use ${suggested} questions per day</button>`:''}
+    <form id="daily-goal"  class="actions"><label>Daily target <input name="target" type="number" min="1" max="300" step="1" required value="${target}"></label>
     <button class="btn outline">Save target</button><span role="status"></span></form>
     <p class="muted">Each question revision counts once per day when a test is submitted or expires. Skips do not count. Days reset at midnight IST.</p>
     <div class="study-week">${daily.map(d=>`<div class="${d.count?'practised':''}"><small>${d.date.slice(8)}/${d.date.slice(5,7)}</small><b>${d.count}</b></div>`).join('')}</div>

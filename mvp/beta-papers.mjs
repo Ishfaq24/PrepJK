@@ -51,7 +51,8 @@ export function papers(){
     add('Ordering',`In a line of ${b+c}, Sam is number ${a} from the left and Ali is number ${c} from the right. How many stand between them?`,b-a,`Ali is number ${b+1} from the left. Subtract the smaller rank and one.`);
     add('Directions',`Walk ${5*a} m north, ${4*a} m east and ${2*a} m south. How far in metres are you from the start in a straight line?`,5*a,`The net legs are ${3*a} and ${4*a} m, a scaled 3–4–5 triangle.`,[3*a,4*a,7*a]);
     add('Calendar',`Today is ${days[i%7]}. What day will it be in ${b} days?`,days[(i+b)%7],`Ignore whole weeks and move forward ${b%7} days.`,days.filter(d=>d!==days[(i+b)%7]));
-    add('Clocks',`What is the smaller angle in degrees between the hands at ${i}:20?`,Math.abs(30*i-110),`The minute hand is at 120° and the hour hand at ${30*i+10}° clockwise from twelve. Take the absolute difference.`);
+    if(i===10) add('Clocks','At 10:20, what is the smaller angle between the clock hands in degrees?',170,'The hands are at 310 and 120 degrees. The smaller angle is 360 - 190 = 170 degrees.',[190,160,180]);
+    else add('Clocks',`What is the smaller angle in degrees between the hands at ${i}:20?`,Math.abs(30*i-110),`The minute hand is at 120° and the hour hand at ${30*i+10}° clockwise from twelve. Take the absolute difference.`);
     add('Sets',`Of ${b+c} students, ${b} play cricket, ${c} play football and ${a} play neither. How many play both?`,a,`Subtract the union of ${b+c-a} from the sum of the two counts.`);
     add('Cubes',`A cube painted on all faces is cut into ${a**3} identical small cubes in a regular grid. How many have exactly two painted faces?`,12*(a-2),`Each of 12 edges contributes ${a-2} non-corner cubes.`,[8,12*a,12*(a-1)]);
     const word='MAP SUN KEY BOX JAM PEN FOX SKY CUP BAG'.split(' ')[i-1];
@@ -102,7 +103,7 @@ prosperity:wealth|poverty:destitution|liberty:freedom|loyalty:faithfulness|harmo
   for(const line of words.split('\n')){
     const pairs=line.split('|').map(x=>x.split(':'));
     for(const [word,meaning] of pairs)
-      add('Vocabulary',`Which meaning is closest to “${word}”?`,meaning,`“${word}” can mean “${meaning}”.`,pairs.map(x=>x[1]).filter(x=>x!==meaning),'easy');
+      add('Vocabulary',word==='anxious'?'Mira felt anxious about the storm and could not sleep. What does “anxious” mean here?':`Which meaning is closest to “${word}”?`,meaning,`“${word}” can mean “${meaning}”.`,pairs.map(x=>x[1]).filter(x=>x!==meaning),'easy');
   }
   const verbs=`write wrote written letters
 take took taken photographs
@@ -117,7 +118,7 @@ choose chose chosen books`;
   for(const line of verbs.split('\n')){
     const [base,past,part,obj]=line.split(' ');
     const third=base==='choose'?'chooses':base+'s';
-    const ing=base.replace(/e$/,'')+'ing';
+    const ing=base==='see'?'seeing':base.replace(/e$/,'')+'ing';
     const forms=[...new Set([base,past,part,third,ing])];
     function fill(topic,sentence,answer,rule){
       add(topic,'Complete the sentence in standard English. '+sentence,answer,

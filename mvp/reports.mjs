@@ -109,6 +109,11 @@ export async function reports(db,user,method,path,body,now,read){
       const item=JSON.parse(bank.state);
       check(item.revision===r.q.revision&&item.status==='approved','Question bank revision has changed. Review the current version first.',409);
       item.revision++;
+      // The correction remains visible on existing attempts. Reuse needs a new review.
+      item.status='review';
+      delete item.reviewAnswer;
+      delete item.reviewer;
+      delete item.rights;
       item.question={...item.question,...r.fix};
       statements.push(['INSERT INTO question_versions(id,revision,actor,changed,event,state) VALUES (?,?,?,?,?,?)',
         item.id,item.revision,user.id,now,'correction',JSON.stringify(item)]);

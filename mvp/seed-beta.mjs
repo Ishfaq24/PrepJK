@@ -1,3 +1,5 @@
+import {gkReference} from './gk-reference.mjs';
+import {priorIds} from './beta-corrections.mjs';
 import {gkDrafts} from './gk-drafts.mjs';
 import assert from 'node:assert/strict';
 import {database} from './database.mjs';
@@ -15,15 +17,24 @@ export async function importDrafts(db,actor){
     }
   }
 
-  mocks.push({questions:gkDrafts()});
+  const gk=gkDrafts();
+  for(const q of gk){
+    const ref=gkReference(q.prompt);
+    assert(ref&&ref.section===q.subject&&ref.source===q.source&&ref.answer===q.options[q.correct],
+      'GK draft changed. Check its source and syllabus mapping before import.');
+  }
+  mocks.push({questions:gk});
   const user=await db.one('SELECT role FROM users WHERE id=?',actor);
   assert(['author','admin'].includes(user?.role),'Specify an existing author or administrator ID.');
   const now=Date.now(),writes=[];
-  const existing=new Map((await db.all('SELECT id,state FROM question_versions WHERE revision=1')).map(row=>[row.id,row.state]));
+  const existing=new Map((await db.all("SELECT id,state FROM question_versions WHERE revision=1 OR (revision=2 AND event='beta-auto-correction') ORDER BY revision")).map(row=>[row.id,row.state]));
   for(const mock of mocks){
     for(const {id,revision,...question} of mock.questions){
-      if(existing.has(id)){
-        assert.deepEqual(JSON.parse(existing.get(id)).question,question,'Existing question differs. Import cancelled.');
+      const legacy=priorIds.get(id);
+      const key=legacy&&existing.has(legacy)?legacy:id;
+      if(existing.has(key)){
+        assert(key===id||!existing.has(id),'Duplicate legacy question. Import cancelled.');
+        assert.deepEqual(JSON.parse(existing.get(key)).question,question,'Existing question differs. Import cancelled.');
         continue;
       }
       const state={id,revision,author:actor,status:'draft',question};

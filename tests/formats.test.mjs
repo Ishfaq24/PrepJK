@@ -52,7 +52,7 @@ test('advanced CSV imports distinct contexts, publishes, resumes, grades and rev
   const {items}=await admin('/bank');
   for(const {id} of items){
     await admin('/bank/'+id,{action:'submit',revision:1});
-    await reviewer('/bank/'+id,{action:'approve',revision:2,rights:'Original test fixture'});
+    await reviewer('/bank/'+id,{action:'approve',revision:2,reviewAnswer:items.find(i=>i.id===id).question.correct,rights:'Original test fixture'});
   }
   const draft=await admin('/mocks',{title:'Formats',minutes:10,marks:2,penalty:0.5,action:'save',ids:items.map(q=>q.id)});
   await admin('/mocks/'+draft.id,{action:'publish',revision:1});

@@ -34,13 +34,21 @@ test('mock standings use personal best, shared rank, inclusive percentile and an
  await a.finish(correct);
  await b.finish(correct);
  const last=await c.finish(wrong);
+ const d=await join('dana'),e=await join('erin');
+ await d.finish(wrong);
+ const small=await a.call(path);
+ assert.equal(small.total,4);
+ assert.deepEqual(small.best,{score:1});
+ assert.equal(small.leaders,undefined);
+ assert.equal(small.average,undefined);
+ await e.finish(correct);
  const result=await a.call(path);
  assert.equal(result.attempt,-0.25);
  assert.equal(result.best.score,1);
- assert.equal(result.average,0.58);
- assert.deepEqual(result.leaders.map(r=>[r.rank,r.percentile]),[[1,100],[1,100],[3,33.33]]);
+ assert.equal(result.average,0.5);
+ assert.deepEqual(result.leaders.map(r=>[r.rank,r.percentile]),[[1,100],[1,100],[1,100],[4,40],[4,40]]);
  assert.equal(result.leaders.filter(r=>r.mine).length,1);
- assert.equal((await c.call('/rankings/'+last.id)).best.rank,3);
+ assert.equal((await c.call('/rankings/'+last.id)).best.rank,4);
  assert.doesNotMatch(JSON.stringify(result),/alice|bob|cara|example|owner|[a-f0-9]{8}-/);
 });
 

@@ -4,7 +4,7 @@ function checkChanges(count,required){
   if(required&&!count)throw Object.assign(Error('Account changed. Refresh the user list.'),{status:409});
 }
 const insertQuestion='INSERT INTO question_versions(id,revision,actor,changed,event,state) VALUES (?,?,?,?,?,?)';
-export async function database(file=process.env.SQLITE_FILE||'prepjk.sqlite',url){
+export async function database(file=process.env.SQLITE_FILE||'prepjk.sqlite',url,observeQuery){
   if(url){
     const pool=await postgresPool(url);
     try{
@@ -19,7 +19,17 @@ export async function database(file=process.env.SQLITE_FILE||'prepjk.sqlite',url
     catch{await pool.end();throw Error('PostgreSQL initialization failed. Run npm run db:check and verify schema permissions.');}
     const query=(sql,args)=>{
       let n=0;
-      return pool.query(sql.replace(/\?/g,()=>'$'+(++n)),args);
+      const statement=sql.replace(/\?/g,()=>'$'+(++n));
+      if(!observeQuery)return pool.query(statement,args);
+      const start=performance.now();
+      return pool.connect().then(async client=>{
+        const acquired=performance.now();
+        try{return await client.query(statement,args);}
+        finally{
+          client.release();
+          observeQuery(sql,acquired-start,performance.now()-acquired);
+        }
+      });
     };
     return {
       dialect:"postgres",

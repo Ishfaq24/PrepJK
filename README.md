@@ -60,7 +60,15 @@ Sign in as an author or admin. Open Question bank → Import CSV → Download CS
 Preview shows the original line number, options, key, explanation and source. Duplicate checking compares prompts after Unicode normalization, lowercasing and whitespace cleanup against this file and the latest bank records, including archived items. It does not detect paraphrases. Correct errors and select the file again. Import drafts rechecks the entire batch in a transaction. No partial imports. Each draft must still be submitted for review and independently approved.
 
 ## Student progress and revision
+Today shows an unfinished test first, starting with the earliest deadline. Otherwise you can start up to ten due revision questions or a short topic drill based on recent mistakes. The daily quiz resets at midnight IST. Starting a timed activity starts its timer immediately.
+
+Before submitting, check the countdown and the answered, unanswered and flagged counts. Flagged questions are included in the other counts. First unanswered and First flagged return to the matching question without submitting. The timer continues during review.
+
 Open My progress from the dashboard or a completed result. The overview counts each submitted attempt, including expired tests. Accuracy divides correct answers by answered questions. A dash indicates no answers. Score percentages include negative marking. Topics with any incorrect answers are ordered by historical accuracy, with more mistakes first on ties. Sample topics are mapped from the original 24 sample IDs.
+
+When a paper has difficulty labels, results group accuracy, skips and net marks by the original difficulty. Unlabelled items appear under Unrated. Filter bookmarks by subject to practise one subject at a time.
+
+Results show elapsed time from the start to submission, including time away from the exam. The score breakdown uses the original marking scheme. Open Mistake notebook to filter outstanding mistakes by subject or Plan revision to see a suggested daily goal. The suggestion rounds up the average distinct questions answered on active days over the last seven days, capped at 300. Save target applies the change.
 
 Revise mistakes includes one entry per question revision whose latest graded response was incorrect. Skips leave this status unchanged. Practice answers reveal explanations locally without changing marks. A correct answer in a later submitted test clears the mistake. Bookmarks are private to the signed-in student, can include skipped questions and persist independently of the mistakes list.
 
@@ -74,7 +82,15 @@ Admins can open Admin dashboard to see aggregate counts of accounts, active and 
 
 ## Interrupted practice and SQLite recovery
 
-Keep the active test tab open. If an edit cannot reach the server, keep answering in that tab. The latest answers, flags and position are stored in sessionStorage when available. Retry occurs on reconnection and approximately every five seconds. Reloading the same tab requires connectivity to load the app and verify attempt ownership. Closing the tab can lose unconfirmed edits. When storage is unavailable, the fallback is memory only. Submit requires connectivity. The server deadline still applies and other tabs' changes are never overwritten silently.
+Keep the test open until the server confirms your saves. Pending questions include answer and review changes. Last saved shows the local time of the most recent server acknowledgement in this session. If disconnected, continue answering. The app retries on reconnection and approximately every five seconds. Drafts include answers, flags, position and any uncertain write. IndexedDB stores drafts by account and attempt on this browser profile. If unavailable, recovery is limited to the same tab or memory, as indicated on screen. Reopening requires connectivity and the same account to verify ownership. Signing out clears local drafts for that account. Submission requires connectivity and only server-confirmed changes count at the deadline.
+
+If another session changed the attempt, select **Compare and combine** to keep unrelated server edits and review competing answers. Confirm to use this tab's answers for all listed differences, or cancel to retain the draft. **Reload server copy** discards this draft after confirmation. If the original revision is unavailable, combining is disabled.
+
+Run `npm run test:access` for the 320 px keyboard journey. This doubles the root font size, delays one resume request and checks focus during autosave and after Escape. Physical-device text scaling and screen-reader announcements still need manual verification.
+
+Run `npm run test:tabs` for a two-tab merge and simultaneous submission check against a temporary SQLite database. This is part of `npm run release:check`.
+
+Run `node audit/browser.mjs --recovery` to test forced browser termination and recovery with and without competing server edits. This uses disposable profiles and a local in-memory database.
 
 Run npm run backup from the project directory with Node 22.13+ to create a verified SQLite snapshot under backups. Protect snapshots like the original database. They contain personal data, password hashes and test content. Copy backups to separate protected storage. A backup excludes login sessions.
 
@@ -160,6 +176,9 @@ Registration, login and recovery-related requests share a rolling limit of 15 pe
 Startup adopts the existing tables as version 1 and installs dashboard indexes as version 2. Applied versions are recorded in schema_migrations. Migrations run in one transaction and reject gaps or newer versions. Run the updated MVP once on the development database before exporting PostgreSQL data. Keep a provider snapshot before upgrading. A legacy SQLite backup can be upgraded on a separate copy with the restore command.
 
 - Run `npm run backup` for one verified snapshot of the configured database. With DATABASE_URL this exports the MVP tables in a read-only repeatable-read transaction. It excludes sessions and recovery codes. The resulting SQLite file is an application backup and does not include PostgreSQL roles, grants, extensions or unrelated tables.
+- For a 15-minute recovery point target, run `npm run backup:frequent` under supervision. It starts immediately and aims for ten minutes between starts without overlapping backups. It verifies the newest snapshot after each run and exits on failure. Budget for up to 144 full copies daily. Set retention and protected off-host storage before enabling this in production. No automatic deletion is configured.
+- Independently monitor `npm run backup:check` every minute, alerting on nonzero exit or missing checks. It reads the newest timestamped snapshot in `backups` or a directory supplied after `--`. Use a dedicated directory per source and preserve original names. The UTC filename records backup start time. The check rejects missing, future, over-15-minute-old, corrupt, incompatible or credential-bearing snapshots. It does not prove remote replication.
+- Run `npm run test:pg-restore` with the local PostgreSQL tools described below. It builds synthetic data, verifies a fresh backup, restores to another database in the disposable cluster, compares rows, rejects a second restore and exercises login, resume and scoring. It tests recovery separately from latency thresholds.
 - Run `npm run backup:watch` for an immediate backup and another 24 hours after each successful run. Keep the process running. It exits on failure and never deletes older files. Monitor free space and supervise restarts. Protect these unencrypted files and keep a separate protected copy.
 - Run `npm run restore -- backups/example.sqlite` to create a separate local SQLite database even when DATABASE_URL is set. Only use trusted files. Check the restored data on an isolated instance.
 - For a PostgreSQL drill, configure RESTORE_DATABASE_URL for a separate disposable database with an empty public schema. Run `npm run restore:pg -- backups/example.sqlite`. This requires a current version snapshot. The command checks the target, creates the schema, loads batches and compares counts inside a transaction. It leaves DATABASE_URL unchanged. Remove the restore setting after the drill.
@@ -174,6 +193,10 @@ Startup adopts the existing tables as version 1 and installs dashboard indexes a
 5. To roll back, drain traffic and restore the previous build if compatible with the migrated schema. Otherwise keep writes paused and test snapshot recovery on a separate database before switching traffic.
 
 ## Local concurrency benchmark
+
+Run `npm run test:pg-load` with local PostgreSQL server tools installed. Set `PREPJK_PG_BIN` to the binary directory if needed (Windows defaults to PostgreSQL 17, other systems use PATH). Run as a non-root user. The script initializes a temporary password-protected loopback cluster on a free port, ignores DATABASE_URL, then stops and removes its cluster. It uses the standard five-connection pool.
+
+Each of 100 students opens a 120-question paper, saves a complete answer set once and waits for all saves before submitting. The test checks every result for 100 correct, 20 wrong and 95 marks. One warmup precedes three measured rounds. It fails at save p95 >=500 ms or submission p95 >=2000 ms. Pool wait includes connection acquisition. Query duration includes client processing. Both are sampled on individual database calls. The loopback run excludes remote network latency, repeated autosaves and production traffic.
 
 Run npm run test:load -- 32 12 for 32 simulated students completing 12 rounds each. The test creates an in-memory SQLite database and loopback HTTP server. Account setup and one warm-up round per student are excluded. Each round loads the dashboard, starts a sample test, saves an answer, submits and loads progress. Failures stop the benchmark. Compare repeated runs on the same idle machine. The client shares the server process, so results do not predict Neon or production capacity.
 
@@ -191,7 +214,7 @@ My profile now offers Sign out everywhere. This revokes existing sessions across
 
 After submitting a mock or sample test, choose View leaderboard on the result screen. Reopen an earlier result from My tests or My progress to compare it with the current field. Refresh leaderboard updates the comparison. No scores are published to a public page.
 
-Only students with a completed result for that test revision can view its board. Each student contributes their highest finalized score, including penalties. For equal personal scores the earlier start wins, then attempt ID. Competition ranks skip places after ties (1, 1, 3). Percentile is 100 times the fraction of students at or below the score, rounded to two decimals. Accuracy comparisons use the mean of individual rounded accuracies. A solo student sees a waiting message. The board shows the first 20 rows plus your own if needed. Student numbers are positions, not stable identities. Small groups can still infer scores.
+Only students with a completed result for that test revision can view its board. Each student contributes their highest finalized score, including penalties. For equal personal scores the earlier start wins, then attempt ID. Competition ranks skip places after ties (1, 1, 3). Percentile is 100 times the fraction of students at or below the score, rounded to two decimals. Accuracy comparisons use the mean of individual rounded accuracies. Until five distinct students finish that version, the API shows only participation counts and the requesting student's own scores. The board shows the first 20 rows plus your own if needed. Student numbers are positions, not stable identities. Small groups can still infer scores.
 
 Personalized practice is excluded. Competitions retain the separate post-close standings and single-entry rule. The new board uses original saved scores and does not rescore historical corrections. Timed-out attempts enter after finalization.
 

@@ -72,3 +72,11 @@ export async function openReports(view,api,run,esc,queue){
   }
   window.scrollTo(0,0);
 }
+
+export function retryQuestion(q,corrections){
+  const note=corrections?.find(n=>n.question===q.id);
+  return note?{...q,correct:note.correct,explanation:note.explanation,corrected:true}:q;
+}
+export function revisionFeedback(q,choice){
+  return choice===q.correct?'Correct.':'Incorrect. You chose '+letters[choice]+'. The correct answer is '+letters[q.correct]+'. '+q.options[q.correct];
+}

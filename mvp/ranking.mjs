@@ -29,12 +29,14 @@ export async function ranking(db,user,id){
   const mine=rows.find(r=>r.owner===user.id);
   if(!mine)fail(409,'Refresh your results.');
   const total=Number(mine.total);
+  const minimum=5;
+  if(total<minimum)return {total,minimum,revision:a.revision,attempt:a.result.score,best:{score:Number(mine.points)}};
   const describe=r=>({
     mine:r.owner===user.id,position:Number(r.position),rank:Number(r.place),
     score:Number(r.points),accuracy:Number(r.accuracy),
     percentile:Math.round(10000*(total-Number(r.place)+1)/total)/100
   });
-  return {total,revision:a.revision,best:describe(mine),attempt:a.result.score,
+  return {total,minimum,revision:a.revision,best:describe(mine),attempt:a.result.score,
     average:Number(Number(mine.average).toFixed(2)),meanAccuracy:Math.round(Number(mine.mean_accuracy)),
     top:Number(rows[0].points),leaders:rows.slice(0,20).map(describe)};
 }

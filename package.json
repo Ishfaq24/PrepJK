@@ -12,6 +12,9 @@
     "role": "node --env-file-if-exists=.env mvp/role.mjs",
     "backup": "node --env-file-if-exists=.env mvp/snapshot.mjs backup",
     "restore": "node --env-file-if-exists=.env mvp/snapshot.mjs restore",
+    "backup:check": "node mvp/snapshot.mjs check",
+    "backup:frequent": "node --env-file-if-exists=.env mvp/snapshot.mjs frequent",
+    "test:pg-restore": "node audit/pg-load.mjs --restore",
     "backup:watch": "node --env-file-if-exists=.env mvp/snapshot.mjs watch",
     "restore:pg": "node --env-file-if-exists=.env mvp/snapshot.mjs restore-pg",
     "db:check": "node --env-file-if-exists=.env mvp/check-db.mjs",
@@ -19,8 +22,11 @@
     "start:release": "node audit/preflight.mjs && node mvp/server.mjs",
     "monitor": "node audit/monitor.mjs",
     "test:smoke": "node audit/smoke.mjs",
-    "release:check": "npm test && npm run test:smoke && npm run test:browser && npm run test:load",
+    "release:check": "npm test && npm run test:smoke && npm run test:browser && npm run test:access && npm run test:tabs && npm run test:load",
     "test:load": "node audit/load.mjs",
+    "test:pg-load": "node audit/pg-load.mjs",
+    "test:access": "node audit/browser.mjs --access",
+    "test:tabs": "node audit/browser.mjs --tabs",
     "test:browser": "node audit/browser.mjs"
   },
   "engines": {

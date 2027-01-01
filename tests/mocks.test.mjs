@@ -18,7 +18,7 @@ async function setup(t){
   async function approve(prompt){
     const q=await admin('/bank',{question:{...question,prompt}});
     await admin('/bank/'+q.id,{action:'submit',revision:1});
-    await reviewer('/bank/'+q.id,{action:'approve',revision:2,rights:'Original test fixture'});
+    await reviewer('/bank/'+q.id,{action:'approve',revision:2,reviewAnswer:1,rights:'Original test fixture'});
     return q.id;
   }
   const id=await approve(question.prompt);
@@ -140,7 +140,7 @@ test('scheduled competitions enforce shared timing, hidden results, unique entri
   const a=await account('a'),b=await account('b'),c=await account('c');
   const q=await admin('/bank',{question:{subject:'Math',topic:'Sum',prompt:'1+1?',options:['2','1','3','4'],correct:0,explanation:'Private explanation',source:'Fixture'}});
   await admin('/bank/'+q.id,{action:'submit',revision:1});
-  await reviewer('/bank/'+q.id,{action:'approve',revision:2,rights:'Original test fixture'});
+  await reviewer('/bank/'+q.id,{action:'approve',revision:2,reviewAnswer:0,rights:'Original test fixture'});
   const draft=await admin('/mocks',{action:'save',title:'Timed',ids:[q.id],minutes:1,marks:1,penalty:0.25});
   const schedule={mock:draft.id,revision:1,start:2000};
   await assert.rejects(a('/competitions',schedule),{status:403});
@@ -225,7 +225,7 @@ test('manual mock selection rejects repeated prompts and admin audit exposes cov
 
 test('quality checks distinguish contexts and compare actual option text across reordered keys',()=>{
   const exam={name:'Test',revision:1,subjects:[{name:'Math',topics:['Addition']}]};
-  const item=(id,changes={})=>({id,revision:1,status:'approved',author:'a',reviewer:'r',rights:'Original',question:{
+  const item=(id,changes={})=>({id,revision:1,status:'approved',author:'a',reviewer:'r',reviewAnswer:changes.correct??1,rights:'Original',question:{
     subject:'Math',topic:'Addition',prompt:'Choose the sum',options:['1','2','3','4'],correct:1,...changes}});
   const variants=[1,2,3].map(n=>item(String(n),{prompt:'Add '+n+' to 1'}));
   const patterns=readiness([...variants,variants[0],{...variants[1],status:'archived'}],[]);
@@ -236,7 +236,7 @@ test('quality checks distinguish contexts and compare actual option text across 
   const audit=()=>readiness([first,second,third],[exam,{...exam,archived:true}]);
   assert.equal(audit().conflicts,0);
   assert.equal(audit().reports[0].available,2);
-  second.question.correct=1;
+  second.question.correct=1;second.reviewAnswer=1;
   assert.equal(audit().conflicts,1);
   assert.equal(audit().reports[0].available,1);
   second.status='archived';
@@ -292,7 +292,7 @@ test('legacy approvals require fresh independent review before mock publication'
   assert.equal(legacy.eligible,false);
   await assert.rejects(admin('/mocks/'+mock.id,{action:'publish',revision:1}),/usage rights/);
   await admin(path,{action:'submit',revision:3});
-  await reviewer(path,{action:'approve',revision:4,rights:'Original test exercise'});
+  await reviewer(path,{action:'approve',revision:4,reviewAnswer:1,rights:'Original test exercise'});
   assert.equal((await admin('/bank')).items[0].eligible,true);
   await assert.rejects(admin('/mocks/'+mock.id,{action:'publish',revision:1}),{status:409});
   await admin('/mocks/'+mock.id,{...draft,revision:1});

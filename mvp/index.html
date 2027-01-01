@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>PrepJK | Student practice</title>
 <link rel="stylesheet" href="/styles.css">
 <script type="module" src="/student.mjs"></script>
@@ -10,9 +10,19 @@
 <link rel="stylesheet" href="/design.css">
 <script type="module" src="/theme.mjs"></script></head>
 <body>
+<a class="skip-main" href="#view">Skip to main content</a>
 <header class="top"><strong class="brand"><span class="mark" aria-hidden="true"><svg viewBox="0 0 40 40" width="34" height="34"><path fill="currentColor" d="M19 38l1-10-12 3 3-5L1 17l7 1-1-9 10 8-2-8 3 1 3-9 3 10 3-2-3 9 10-9-1 10 6-2-10 10 3 4-11-3 1 10z"/></svg></span> PrepJK</strong><nav hidden><button class="navlink" data-do="home">My tests</button><button class="navlink" data-do="logout">Sign out</button></nav><button id="theme" class="navlink">Theme</button></header>
-<main><div class="notice" role="alert" hidden></div><section id="view">Loading practice tests…</section></main>
-  <dialog id="finish" aria-labelledby="finish-title"><h2 id="finish-title">Submit this test?</h2><p></p>
-  <p>Submitting locks your answers.</p><div class="actions"><button class="btn outline" autofocus>Return to test</button><button class="btn">Submit test</button></div></dialog>
+<main><div class="notice" role="alert" hidden></div><div id="request-status" role="status"></div><section id="view" tabindex="-1">Loading practice tests…</section></main>
+  <dialog id="finish" aria-labelledby="finish-title" aria-describedby="finish-summary finish-note">
+    <h2 id="finish-title">Submit this test?</h2>
+    <p>Time left <strong class="finish-clock"></strong></p>
+    <div id="finish-summary"></div>
+    <div class="finish-links">
+      <button class="btn outline" data-finish="blank">First unanswered</button>
+      <button class="btn outline" data-finish="flag">First flagged</button>
+    </div>
+    <p id="finish-note">Flagged answers still count. Submitting locks all answers.</p>
+    <div class="actions"><button class="btn outline" data-finish="cancel" autofocus>Return to test</button><button class="btn" data-finish="submit">Submit test</button></div>
+  </dialog>
 <footer>Independent practice prototype · Practice tests · Not affiliated with JKSSB</footer>
 </body></html>

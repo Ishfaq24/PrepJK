@@ -10,7 +10,7 @@ import {practice,practicePool,selectPractice,focusPlans} from './practice.mjs';
 import {competitions} from './competitions.mjs';
 import {accountAction} from './account.mjs';
 import {reports,annotations} from './reports.mjs';
-import {questionKey,summarize,studyPlan} from './progress.mjs';
+import {istDay,questionKey,summarize,studyPlan} from './progress.mjs';
 import {manageExams} from './exams.mjs';
 import {manageMocks,published} from './mocks.mjs';
 import {bank} from './bank.mjs';
@@ -135,11 +135,18 @@ export function service(db,clock=Date.now,{inviteOnly=false,gateway=null}={}){
         const now=clock();
         let seq=row.seq;
         if(a.submittedAt===null && ((action!=='read'&&action!=='summary')||isExpired(a,now))){
+          // Optional client telemetry must never block a save, affect marks or extend the deadline.
+          if((action==='save'||action==='submit')&&body.seq===seq&&Array.isArray(body.timeMs)&&
+             body.timeMs.length===a.snapshot.questions.length&&body.timeMs.every(n=>Number.isSafeInteger(n)&&n>=0)){
+            const times=body.timeMs.map((n,i)=>Math.max(n,a.timeMs?.[i]??0));
+            if(times.reduce((sum,n)=>sum+n,0)<=Math.min(now,a.deadline)-a.startedAt)a.timeMs=times;
+          }
           if(action==='submit'||isExpired(a,now)){
             if(action==='submit'&&!isExpired(a,now))check(body.seq===seq,409,'Attempt changed. Reopen it before submitting.');
             a=submit(a,now);
             a.finishReason=isExpired(a,now)?'expired':'manual';
             a.result=JSON.parse(JSON.stringify(evaluate(a.snapshot,a)));
+            a.result.rows.forEach((row,i)=>{if(a.timeMs?.[i])row.timeMs=a.timeMs[i];});
           }else{
             check(body.seq===seq,409,'Attempt changed. Reopen it before editing.');
             const {responses,review,index}=body;
@@ -157,12 +164,14 @@ export function service(db,clock=Date.now,{inviteOnly=false,gateway=null}={}){
         }
         const summary={id,seq,title,deadline:a.deadline,submittedAt:a.submittedAt,score:a.result?.score,max:a.result?.max};
         if(action==='summary')return summary;
-        if(action==='progress')return {id,title,submittedAt:a.submittedAt,result:a.result};
+        if(action==='progress')return {id,title,startedAt:a.startedAt,deadline:a.deadline,submittedAt:a.submittedAt,result:a.result,
+          mockKey:!a.practice&&!a.competition&&a.snapshot.id?JSON.stringify([a.snapshot.id,a.snapshot.revision??1]):null};
         const saved=a.result?await bookmarks():null;
         const bookmarked=saved?questions.filter(q=>saved.has(questionKey(q))).map(q=>q.id):[];
         const submitted=a.result?new Set((await db.all('SELECT question_key FROM report_events WHERE owner=? AND revision=1',owner)).map(row=>row.question_key)):null;
         const reported=submitted?questions.filter(q=>submitted.has(questionKey(q))).map(q=>q.id):[];
-        return {...summary,rankable:!!a.result&&!a.practice&&!a.competition&&user.role==='student',bookmarked,reported,corrections:a.result?await annotations(db,a.result.rows):[],now,index:a.index,responses:a.responses,review:a.review,
+        return {...summary,startedAt:a.startedAt,timeMs:a.timeMs,...(a.result?{marking:{marks:a.snapshot.marks,penalty:a.snapshot.penalty},
+          elapsedSeconds:Math.max(0,Math.floor((a.submittedAt-a.startedAt)/1000))}:{}),rankable:!!a.result&&!a.practice&&!a.competition&&user.role==='student',bookmarked,reported,corrections:a.result?await annotations(db,a.result.rows):[],now,index:a.index,responses:a.responses,review:a.review,
           questions:questions.map(({id,prompt,options,subject,format,context,responseType})=>({id,prompt,options,subject,...(format?{format,context,responseType}:{})})),result:a.result};
       }
       check(false,409,'Reopen this attempt.');
@@ -181,7 +190,7 @@ export function service(db,clock=Date.now,{inviteOnly=false,gateway=null}={}){
       const attempts=[];
       for(const {id,a,title} of rows){
         if(a.competition&&clock()<a.deadline)continue;
-        if(a.result)attempts.push({id,title,submittedAt:a.submittedAt,result:a.result});
+        if(a.result)attempts.push({id,title,startedAt:a.startedAt,deadline:a.deadline,mockKey:a.mockKey,submittedAt:a.submittedAt,result:a.result});
         else if(isExpired(a,clock()))attempts.push(await read(id,'progress'));
       }
       const brief=route==='GET /progress/today';
@@ -191,12 +200,13 @@ export function service(db,clock=Date.now,{inviteOnly=false,gateway=null}={}){
       data.study=studyPlan(attempts,brief?[]:[...mocks,...tests],now,goal?.target);
       const pool=await practicePool(db,now,mocks);
       data.focus=focusPlans(pool,attempts,now).slice(0,3).map(({questions,...summary})=>summary);
-      const {due,upcoming}=selectPractice(pool,attempts,now);
+      const {due,overdue,missedDue,upcoming,daily:quiz}=selectPractice(pool,attempts,now);
       if(brief){
         const {daily,target,streak,best,week}=data.study;
-        return {data:{daily,target,streak,best,week:week[0],due,focus:data.focus[0]??null}};
+        const taken=rows.some(({a})=>a.practice==='daily'&&istDay(a.startedAt)===istDay(now));
+        return {data:{daily,target,streak,best,week:week[0],due,quizCount:taken?0:quiz.length,focus:data.focus[0]??null}};
       }
-      data.study.reviews={due,upcoming};
+      data.study.reviews={due,overdue,missedDue,upcoming};
       const entries=[...data.missed,...data.saved];
       const notes=new Map((await annotations(db,entries)).map(n=>[n.key,n]));
       for(const entry of entries){
@@ -236,9 +246,14 @@ export function service(db,clock=Date.now,{inviteOnly=false,gateway=null}={}){
       )`;
       const projection=pg
         ? `json_build_array(doc->'snapshot'->'title',doc->'deadline',doc->'submittedAt',
-            doc->'result'->'score',doc->'result'->'max',doc->'competition')`
-        : `json_extract(doc,'$.snapshot.title','$.deadline','$.submittedAt',
-            '$.result.score','$.result.max','$.competition')`;
+            doc->'result'->'score',doc->'result'->'max',doc->'competition',
+            CASE WHEN doc->>'submittedAt' IS NULL THEN json_build_array(doc->'index',
+              jsonb_array_length(doc->'snapshot'->'questions'),
+              (SELECT count(*) FROM jsonb_object_keys(doc->'responses'))) END)`
+        : `json_array(json_extract(doc,'$.snapshot.title'),json_extract(doc,'$.deadline'),json_extract(doc,'$.submittedAt'),
+            json_extract(doc,'$.result.score'),json_extract(doc,'$.result.max'),json_extract(doc,'$.competition'),
+            CASE WHEN json_extract(doc,'$.submittedAt') IS NULL THEN json_array(json_extract(doc,'$.index'),
+              json_array_length(doc,'$.snapshot.questions'),(SELECT count(*) FROM json_each(doc,'$.responses'))) END)`;
       const sql=`${keys}, docs AS MATERIALIZED (
         SELECT a.id,a.seq,a.started,s.paged,a.state${pg?'::jsonb':''} AS doc
         FROM selected s JOIN attempts a ON a.id=s.id WHERE a.owner=?
@@ -254,13 +269,17 @@ export function service(db,clock=Date.now,{inviteOnly=false,gateway=null}={}){
       const history=[];
       const now=clock();
       for(const {id,seq,summary} of rows){
-        const [title,deadline,submittedAt,score,max,competition]=Array.isArray(summary)?summary:JSON.parse(summary);
+        const [title,deadline,submittedAt,score,max,competition,progress]=Array.isArray(summary)?summary:JSON.parse(summary);
         if(submittedAt===null&&isExpired({deadline},now)){
           // Finalization needs the full state and the existing concurrency checks.
           history.push(await read(id,'summary'));
           continue;
         }
         const item={id,seq,title,deadline,submittedAt};
+        if(submittedAt===null&&progress){
+          const [index,total,answered]=progress;
+          item.progress={question:index+1,total,answered};
+        }
         history.push(competition&&submittedAt!==null&&now<deadline
           ? {...item,waiting:true}
           : {...item,score:score??undefined,max:max??undefined});
@@ -269,7 +288,7 @@ export function service(db,clock=Date.now,{inviteOnly=false,gateway=null}={}){
       const profile=await db.one(`SELECT display_name,target_exam,total FROM
         (SELECT COUNT(*) AS total FROM attempts WHERE owner=?) counts
         LEFT JOIN profiles ON profiles.owner=?`,owner,owner);
-      return {data:{unread:await unread(db,user,clock()),email:user.email,role:user.role,name:profile?.display_name,target:profile?.target_exam,history,next,total:Number(profile.total),tests:[...await published(db),...tests].map(({id,revision,status,title,minutes,questions,marks,penalty,exam})=>({id,revision,exam,sample:status!=='published',title,minutes,count:questions.length,marks,penalty}))}};
+      return {data:{accountId:owner,unread:await unread(db,user,clock()),email:user.email,role:user.role,name:profile?.display_name,target:profile?.target_exam,history,next,total:Number(profile.total),tests:[...await published(db),...tests].map(({id,revision,status,title,minutes,questions,marks,penalty,exam})=>({id,revision,exam,sample:status!=='published',title,minutes,count:questions.length,marks,penalty}))}};
     }
     if(route==='POST /attempts'){
       const test=tests.find(t=>t.id===body.testId)??(await published(db)).find(t=>t.id===body.testId);

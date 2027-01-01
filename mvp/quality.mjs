@@ -1,13 +1,22 @@
+import {gkReference} from './gk-reference.mjs';
+import {checkAnswer} from './answer-check.mjs';
 import {reviewed} from './bank.mjs';
-import {identity,topicKey,coverage} from './planner.mjs';
+import {identity,topicKey,coverage,constable,constablePlan} from './planner.mjs';
 import {questionKey} from './progress.mjs';
 
 const normalize=text=>text.normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase();
 
 export function readiness(items,exams,corrected=new Set()){
-  const groups=new Map();
+  const groups=new Map(),answers={checked:0,manual:0,ineligible:0,issues:[]};
   for(const item of items){
     if(item.status==='archived')continue;
+    if(item.status==='approved'&&!reviewed(item))answers.ineligible++;
+    const result=checkAnswer(item.question);
+    if(!result)answers.manual++;
+    else {
+      answers.checked++;
+      if(result.issue)answers.issues.push({id:item.id,prompt:item.question.prompt,status:item.status,...result});
+    }
     const key=identity(item.question);
     if(!groups.has(key))groups.set(key,[]);
     groups.get(key).push(item);
@@ -15,18 +24,21 @@ export function readiness(items,exams,corrected=new Set()){
   const duplicates=[],usable=[];
   let conflicts=0;
   for(const group of groups.values()){
-    const choices=new Map();
+    const choices=new Map(),allKeys=new Map();
     for(const {question:q,status} of group){
-      if(status!=='approved')continue;
+
       const signature=JSON.stringify(q.options.map(normalize).sort());
+      if(!allKeys.has(signature))allKeys.set(signature,new Set());
+      allKeys.get(signature).add(normalize(q.options[q.correct]));
+      if(status!=='approved')continue;
       if(!choices.has(signature))choices.set(signature,new Set());
       choices.get(signature).add(normalize(q.options[q.correct]));
     }
     const conflict=[...choices.values()].some(keys=>keys.size>1);
     if(conflict)conflicts++;
     if(group.length>1)duplicates.push({
-      prompt:group[0].question.prompt,context:group[0].question.context,conflict,
-      copies:group.map(({id,status,question:q})=>({id,status,subject:q.subject,topic:q.topic,answer:q.options[q.correct],source:q.source}))
+      prompt:group[0].question.prompt,context:group[0].question.context,conflict,disagreement:[...allKeys.values()].some(keys=>keys.size>1),
+      copies:group.map(({id,status,question:q})=>({id,status,subject:q.subject,topic:q.topic,answer:status==='review'?'Hidden during review':q.options[q.correct],source:q.source}))
     });
     if(!conflict)usable.push(...group.filter(i=>reviewed(i)&&!corrected.has(questionKey(i))));
   }
@@ -56,5 +68,29 @@ export function readiness(items,exams,corrected=new Set()){
     patterns.get(key).count++;
   }
   const templates=[...patterns.values()].filter(g=>g.count>=3).sort((a,b)=>b.count-a.count);
-  return {duplicates,conflicts,reports,templates};
+  // Show the capacity of the raw inventory separately from actual eligible slots.
+  const inventory=constablePlan(items.filter(i=>i.status!=='archived').map(i=>({
+    id:i.id,question:i.question,status:'approved'
+  })));
+  const eligible=constablePlan(usable);
+  const sections=constable.sections.map(([subject,target])=>{
+    const filled=plan=>target-(plan.shortages.find(s=>s.subject===subject)?.missing??0);
+    return {subject,target,inventory:filled(inventory),eligible:filled(eligible)};
+  });
+  const gk=new Map(),eligibleIds=new Set(usable.map(item=>item.id));
+  for(const group of groups.values()){
+    const refs=group.filter(({question:q})=>gkReference(q.prompt)?.section===q.subject);
+    if(!refs.length)continue;
+    const {section,topic}=gkReference(refs[0].question.prompt);
+    const key=JSON.stringify([section,topic]);
+    if(!gk.has(key))gk.set(key,{section,topic,count:0,eligible:0});
+    const row=gk.get(key);
+    row.count++;
+    if(refs.some(item=>eligibleIds.has(item.id)))row.eligible++;
+  }
+  const active=items.filter(i=>i.status!=='archived');
+  const progress={active:active.length,eligible:usable.length,
+    disagreements:active.filter(i=>i.disagreement).length,
+    returned:active.filter(i=>i.status==='draft'&&i.feedback&&!i.disagreement).length};
+  return {progress,gkTopics:[...gk.values()],sections,answers,duplicates,conflicts,reports,templates};
 }

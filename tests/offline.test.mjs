@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {snapshot} from '../mvp/snapshot.mjs';
 import {database} from '../mvp/database.mjs';
 import {service} from '../mvp/service.mjs';
-import {outbox,synchronize} from '../mvp/offline.mjs';
+import {mergeDraft,outbox,pendingQuestions,synchronize} from '../mvp/offline.mjs';
 
 async function setup(t,file=':memory:'){
   const db=await database(file);
@@ -136,9 +136,20 @@ test('student screen retries offline answers, flags and navigation when online',
   await api('/attempts/'+a.id,{...remote,responses:{q1:3}},'PUT');
   await click('answer','1');
   assert.match(notice.actions,/Reload server copy/);
+  assert.match(notice.actions,/Compare and combine/);
   assert.equal(data.size,1);
-  globalThis.confirm=()=>true;
   t.after(()=>{delete globalThis.confirm;});
+  globalThis.confirm=()=>false;
+  await click('merge');
+  assert.equal(data.size,1);
+  assert.deepEqual((await api('/attempts/'+a.id)).responses,{q1:3});
+  globalThis.confirm=()=>true;
+  await click('merge');
+  const merged=await api('/attempts/'+a.id);
+  assert.deepEqual(merged.responses,{q1:3,q2:1});
+  assert.equal(data.size,0);
+  await api('/attempts/'+a.id,{...merged,responses:{q1:3}},'PUT');
+  await click('answer','0');
   await click('reload');
   assert.equal(data.size,0);
   await click('answer','2');
@@ -188,4 +199,77 @@ test('invalid acknowledgements never confirm a draft',async t=>{
   const {a,draft}=await setup(t);
   for(const patch of [{id:'other'},{seq:0},{seq:3},{responses:{}}])
     await assert.rejects(synchronize(async()=>({...a,...draft,seq:1,...patch}),a.id,draft));
+});
+
+test('pending count includes clears and review changes once per question, ignoring navigation',()=>{
+  const saved={responses:{a:0,b:1},review:['a','c'],index:0};
+  assert.equal(pendingQuestions({...saved,index:1,review:['c','a']},saved),0);
+  assert.equal(pendingQuestions({responses:{b:1,d:0},review:['b']},saved),4);
+});
+
+test('an edit reverted during an uncertain write stays pending until reconciled',()=>{
+  const saved={responses:{},review:[]};
+  const sent={responses:{a:0},review:['a']};
+  assert.equal(pendingQuestions({...saved,inFlight:sent},saved),1);
+  assert.equal(pendingQuestions(saved,sent),1);
+  assert.equal(pendingQuestions(saved,saved),0);
+});
+
+test('combining tabs preserves unrelated answers and flags, with explicit same-answer conflicts',async t=>{
+  const {api,a}=await setup(t);
+  const base=await api('/attempts/'+a.id,{...a,responses:{q1:0,q2:1},review:['q2']},'PUT');
+  const remote=await api('/attempts/'+a.id,{...base,responses:{q1:2,q2:1,q3:0},review:['q2','q3']},'PUT');
+  const local={...base,responses:{q1:1},review:['q1']};
+  const {changes,conflicts}=mergeDraft(base,local,remote);
+  assert.deepEqual(conflicts,['Q1: here option 2, server option 3']);
+  const saved=await synchronize(api,a.id,changes);
+  assert.deepEqual(saved.responses,{q1:1,q3:0});
+  assert.deepEqual(new Set(saved.review),new Set(['q1','q3']));
+  assert.throws(()=>mergeDraft(null,local,remote),/original revision/);
+});
+
+test('a third write during conflict confirmation prevents a stale merge',async t=>{
+  const {api,a,draft}=await setup(t);
+  const remote=await api('/attempts/'+a.id,{...a,responses:{q2:1}},'PUT');
+  const {changes}=mergeDraft(a,draft,remote);
+  await api('/attempts/'+a.id,{...remote,responses:{q2:2}},'PUT');
+  await assert.rejects(synchronize(api,a.id,changes),{status:409});
+  assert.deepEqual((await api('/attempts/'+a.id)).responses,{q2:2});
+});
+
+test('expiry during conflict review freezes the last confirmed answer and score',async t=>{
+  const {api,a,draft,expire}=await setup(t);
+  const remote=await api('/attempts/'+a.id,{...a,responses:{q1:0}},'PUT');
+  const {changes}=mergeDraft(a,draft,remote);
+  expire();
+  const closed=await synchronize(api,a.id,changes);
+  const again=await api('/attempts/'+a.id+'/submit',{seq:changes.seq});
+  assert.equal(closed.submittedAt,a.deadline);
+  assert.deepEqual(closed.responses,{q1:0});
+  assert.equal(again.seq,closed.seq);
+  assert.deepEqual(again.result,closed.result);
+});
+
+test('question clock excludes pauses, combines revisits and stops at expiry',async()=>{
+  const {questionClock}=await import('../mvp/offline.mjs');
+  let now=0;
+  const clock=questionClock(()=>now);
+  clock.load(2,20000);
+  clock.show(0);
+  now=3000;
+  clock.show(1);
+  now=5000;
+  clock.pause();
+  now=12000;
+  clock.show(0,false);
+  now=14000;
+  clock.show(0);
+  now=15000;
+  const cached=clock.snapshot();
+  assert.deepEqual(cached,[4000,2000]);
+  clock.load(2,20000,[3000,2000],cached);
+  clock.show(1);
+  now=23000;
+  assert.deepEqual(clock.snapshot(),[4000,7000]);
+  assert.deepEqual(clock.snapshot(),[4000,7000]);
 });

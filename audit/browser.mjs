@@ -19,7 +19,7 @@ async function staff(role){
 const admin=await staff('admin'),reviewer=await staff('reviewer');
 const q=await admin('/bank',{question:{subject:'Math',topic:'Addition',prompt:'2 + 2?',options:['3','4','5','6'],correct:1,explanation:'Two pairs make four.',source:'Fixture'}});
 await admin('/bank/'+q.id,{action:'submit',revision:1});
-await reviewer('/bank/'+q.id,{action:'approve',revision:2,rights:'Original test fixture'});
+await reviewer('/bank/'+q.id,{action:'approve',revision:2,reviewAnswer:1,rights:'Original test fixture'});
 for(const title of ['Alpha','Beta'])await admin('/mocks',{action:'save',title,marks:1,penalty:0,minutes:5,ids:[q.id]});
 const pilot=await admin('/exams',{action:'save',name:'Pilot exam',subjects:[{name:'Math',topics:['Addition','Division']}]});
 await admin('/bank',{question:{subject:'Math',topic:'Addition',prompt:'2 + 2?',options:['3','4','5','6'],correct:1,explanation:'Check source.',source:'Second copy'}});
@@ -29,9 +29,9 @@ const series=await admin('/courses',{action:'save',title:'Pilot course',units:[{
 await admin('/courses',{id:series.id,version:1,action:'publish'});
 const ids=[];
 for(let i=1;i<=120;i++){
- const item=await admin('/bank',{question:{subject:'Section '+Math.ceil(i/30),topic:'Addition',prompt:i+' + 1?',options:[i,i+1,i+2,i+3].map(String),correct:1,explanation:'Add one.',source:'Synthetic'}});
+ const item=await admin('/bank',{question:{subject:'Section '+Math.ceil(i/30),topic:'Addition',difficulty:['easy','medium','hard','unrated'][(i-1)%4],prompt:i+' + 1?',options:[i,i+1,i+2,i+3].map(String),correct:1,explanation:'Add one.',source:'Synthetic'}});
  await admin('/bank/'+item.id,{action:'submit',revision:1});
- await reviewer('/bank/'+item.id,{action:'approve',revision:2,rights:'Original test fixture'});
+ await reviewer('/bank/'+item.id,{action:'approve',revision:2,reviewAnswer:1,rights:'Original test fixture'});
  ids.push(item.id);
 }
 const full=await admin('/mocks',{action:'save',title:'Full simulation',fullLength:true,marks:1,penalty:0.25,minutes:120,ids});
@@ -42,8 +42,22 @@ let serve=handler(api);
 const server=createServer((req,res)=>serve(req,res)).listen(0,'127.0.0.1');
 await once(server,'listening');
 const profile=await mkdtemp(join(tmpdir(),'prep-'));
+try{
+ if(process.argv.includes('--recovery')){
+   await runBrowser('stage');
+   await runBrowser('recover');
+   await runBrowser('stageConflict');
+   await runBrowser('recoverConflict');
+ }else if(process.argv.includes('--access'))await runBrowser('access');
+ else await runBrowser(process.argv.includes('--tabs')?'tabs':undefined);
+}finally{
+ server.close();
+ await rm(profile,{recursive:true,force:true,maxRetries:6});
+}
+
+async function runBrowser(mode){
 const browser=spawn(process.env.BROWSER_PATH||'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
- ['--headless','--no-first-run','--user-data-dir='+profile,'--remote-debugging-port=0','about:blank'],
+ ['--headless','--no-first-run','--user-data-dir='+(mode?.endsWith('Conflict')?join(profile,'conflict-profile'):profile),'--remote-debugging-port=0','about:blank'],
  {stdio:['ignore','ignore','pipe']});
 const closed=once(browser,'exit');
 let ws;
@@ -70,10 +84,10 @@ try {
  ws.onmessage=({data})=>{
    const msg=JSON.parse(data);
    pending.get(msg.id)?.(msg);
-   if(msg.method==='Page.javascriptDialogOpening') send('Page.handleJavaScriptDialog',{accept:true});
+   if(msg.method==='Page.javascriptDialogOpening') send('Page.handleJavaScriptDialog',{accept:true},msg.sessionId);
    if(msg.method==='Runtime.exceptionThrown')errors.push(msg.params.exceptionDetails.exception?.description);
  };
- function send(method,params={}){
+ function send(method,params={},sessionId){
    return new Promise((resolve,reject)=>{
      const key=++id;
      const timer=setTimeout(()=>reject(Error(method)),60000);
@@ -81,11 +95,29 @@ try {
        clearTimeout(timer); pending.delete(key);
        msg.error?reject(Error(msg.error.message)):resolve(msg.result);
      });
-     ws.send(JSON.stringify({id:key,method,params}));
+     ws.send(JSON.stringify({id:key,method,params,sessionId}));
    });
  }
  await send('Page.enable');
  await send('Runtime.enable');
+ if(mode==='access'){
+   await accessJourney(send,'http://127.0.0.1:'+server.address().port);
+   if(errors.length)throw Error(errors.join('\n'));
+   return;
+ }
+ if(mode==='tabs'){
+   await twoTabs(send,'http://127.0.0.1:'+server.address().port);
+   if(errors.length)throw Error(errors.join('\n'));
+   return;
+ }
+ if(mode){
+   await send('Page.navigate',{url:'http://127.0.0.1:'+server.address().port});
+   await new Promise(r=>setTimeout(r,500));
+   const result=await send('Runtime.evaluate',{expression:'('+restartJourney+')('+JSON.stringify(mode)+').catch(e=>e.stack)',awaitPromise:true,returnByValue:true});
+   if(result.exceptionDetails||result.result.value!==true)throw Error(result.result.description||result.result.value||'Restart failed');
+   console.log('Browser recovery:',mode);
+   return;
+ }
  for(const [width,height] of [[1366,768],[320,640],[390,844],[768,1024],[844,390],[1024,768]]){
    serve=handler(service(db));
    await send('Emulation.setDeviceMetricsOverride',{width,height,mobile:width<1000,deviceScaleFactor:1});
@@ -99,15 +131,189 @@ try {
  }
  if(errors.length)throw Error(errors.join('\n'));
 } finally {
- if(ws?.readyState===1)ws.send(JSON.stringify({id:999,method:'Browser.close'}));
+ if(mode?.startsWith('stage'))browser.kill();
+ else if(ws?.readyState===1)ws.send(JSON.stringify({id:999,method:'Browser.close'}));
  else browser.kill();
- server.close();
  await closed;
- await rm(profile,{recursive:true,force:true,maxRetries:6});
+}
+}
+
+async function twoTabs(send,url){
+ const {targetId}=await send('Target.createTarget',{url:'about:blank'});
+ const {sessionId}=await send('Target.attachToTarget',{targetId,flatten:true});
+ await send('Page.enable',{},sessionId);
+ await send('Runtime.enable',{},sessionId);
+ async function step(tab,action,data){
+   const expression='('+tabAction+')('+JSON.stringify(action)+','+JSON.stringify(data)+').catch(e=>({error:e.stack}))';
+   const {result,exceptionDetails}=await send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true},tab);
+   if(exceptionDetails||result.value?.error)throw Error(action+' '+(result.value?.error||result.description));
+   return result.value;
+ }
+ async function navigate(tab){
+   await send('Page.navigate',{url},tab);
+   await new Promise(r=>setTimeout(r,400));
+ }
+ await navigate();
+ const id=await step(undefined,'setup');
+ await Promise.all([navigate(),navigate(sessionId)]);
+ const tabs=[undefined,sessionId];
+ await Promise.all(tabs.map(tab=>step(tab,'open',id)));
+ await step(undefined,'answer',1);
+ await step(sessionId,'combine');
+ await step(sessionId,'answer',0);
+ const latest=await step(undefined,'read',id);
+ if(latest.responses[latest.questions[0].id]!==1||latest.responses[latest.questions[1].id]!==0||latest.result||latest.questions.some(q=>'correct' in q||'explanation' in q))
+   throw Error('Merge lost a response or exposed results');
+ const data={id,seq:latest.seq};
+ // Hold the first HTTP request until the second arrives, even on fast local SQLite.
+ const original=serve,waiting=[];
+ const timeout=setTimeout(()=>{
+   for(const [,res] of waiting)res.writeHead(504).end();
+ },8000);
+ serve=(req,res)=>{
+   if(req.method!=='POST'||req.url!=='/api/attempts/'+id+'/submit')return original(req,res);
+   waiting.push([req,res]);
+   if(waiting.length===2){
+     clearTimeout(timeout);
+     for(const pair of waiting)original(...pair);
+   }
+ };
+ let results;
+ try{
+   results=await Promise.all(tabs.map(tab=>step(tab,'submit',data)));
+   if(waiting.length!==2)throw Error('Expected simultaneous submission requests');
+ }finally{
+   clearTimeout(timeout);
+   serve=original;
+ }
+ const saved=await step(undefined,'read',id);
+ if(results.some(r=>r.seq!==latest.seq+1||r.submittedAt!==saved.submittedAt||
+    JSON.stringify(r.result)!==JSON.stringify(saved.result))||saved.seq!==latest.seq+1||
+    saved.result.score!==0.75||saved.result.correct!==1||saved.result.incorrect!==1||
+    saved.result.unanswered!==latest.questions.length-2)throw Error('Inconsistent duplicate submission');
+ console.log('Two tabs: merge, duplicate submission and score passed');
+}
+
+async function tabAction(action,data){
+ async function request(path,body){
+   const response=await fetch('/api/'+path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+   if(!response.ok)throw Error(path+' '+response.status);
+   return response.json();
+ }
+ async function wait(selector){
+   for(let i=0;i<100;i++){
+     const element=document.querySelector(selector);
+     if(element&&!document.querySelector('nav').inert)return element;
+     await new Promise(r=>setTimeout(r,60));
+   }
+   throw Error(selector+' '+document.body.innerText.slice(0,240));
+ }
+ if(action==='setup'){
+   await request('register',{email:'tabs@example.org',password:'Practice-test-4321'});
+   const urgent=await request('attempts',{testId:'section-0'});
+   await request('attempts',{testId:'demo-mock'});
+   return urgent.id;
+ }
+ if(action==='read')return request('attempts/'+data);
+ if(action==='submit')return request('attempts/'+data.id+'/submit',{seq:data.seq});
+ if(action==='open'){
+   const resume=await wait('.resume-priority [data-do=open]');
+   if(resume.dataset.id!==data)throw Error('Earlier deadline was not prioritised');
+   resume.click();
+   await wait('.question');
+   return;
+ }
+ if(action==='combine'){
+   (await wait('[data-do=jump][data-id="1"]')).click();
+   (await wait('[data-do=merge]')).click();
+ }else (await wait('[data-do=answer][data-id="'+data+'"]')).click();
+ const status=await wait('.save-status');
+ if(!status.textContent.includes('Last saved'))throw Error(status.textContent);
+}
+
+async function restartJourney(mode){
+ const conflict=mode.endsWith('Conflict');
+ const credentials={email:conflict?'conflict@example.org':'recovery@example.org',password:'Practice-test-4321'};
+ async function request(path,body){
+   const response=await fetch('/api/'+path,{method:body?'POST':'GET',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+   if(!response.ok)throw Error(path+' '+response.status);
+   return response.json();
+ }
+ async function until(check){
+   for(let i=0;i<150;i++){
+     if(await check())return;
+     await new Promise(r=>setTimeout(r,50));
+   }
+   throw Error('Recovery timed out: '+document.body.innerText.slice(0,300));
+ }
+ if(mode.startsWith('stage')){
+   await request('register',credentials);
+   const a=await request('attempts',{testId:'demo-mock'});
+   const {accountId}=await request('dashboard');
+   const {recoveryQueue,edits}=await import('/offline.mjs');
+   const queue=await recoveryQueue(accountId);
+   if(await queue.stage({...a,responses:{q1:1},review:['q1'],index:1},undefined,edits(a))!=='device')
+     throw Error('Device storage unavailable');
+   if(conflict){
+     const res=await fetch('/api/attempts/'+a.id,{method:'PUT',headers:{'Content-Type':'application/json'},
+       body:JSON.stringify({...edits(a),responses:{q1:0,q2:2}})});
+     if(!res.ok)throw Error('Concurrent edit failed');
+   }
+   sessionStorage.clear();
+   await request('logout',{});
+ }else{
+   await until(()=>document.querySelector('form[data-mode=login]'));
+   const form=document.querySelector('form[data-mode=login]');
+   form.elements.email.value=credentials.email;
+   form.elements.password.value=credentials.password;
+   form.requestSubmit();
+   if(conflict){
+     await until(()=>document.querySelector('[data-do=merge]')&&!document.querySelector('nav').inert);
+     document.querySelector('[data-do=merge]').click();
+   }
+   await until(()=>document.querySelector('.save-status')?.textContent.includes('Last saved'));
+   const {history,accountId}=await request('dashboard');
+   const saved=await request('attempts/'+history[0].id);
+   if(saved.seq!==(conflict?2:1)||(conflict&&saved.responses.q2!==2)||saved.responses.q1!==1||saved.review[0]!=='q1'||saved.index!==1)
+     throw Error('Incorrect recovered state');
+   const {recoveryQueue}=await import('/offline.mjs');
+   const queue=await recoveryQueue(accountId);
+   if(queue.load(saved.id))throw Error('Acknowledged draft remains');
+   queue.close();
+ }
+ return true;
 }
 
 async function journey(){
  const issues=[];
+ if(innerWidth===1366){
+   const {recoveryQueue}=await import('/offline.mjs');
+   const restricted=()=>{throw Error('Tab storage disabled');};
+   const open=owner=>recoveryQueue(owner,restricted);
+   const first=await open('alice');
+   const draft={id:'example',seq:2,index:1,responses:{q1:0},review:['q1']};
+   if(await first.stage(draft,{...draft,review:[]})!=='device')throw Error('IndexedDB unavailable');
+   first.close();
+   const second=await open('bob');
+   if(second.load(draft.id))throw Error('Cross-account draft');
+   await second.stage({...draft,index:0});
+   const restored=await open('alice');
+   const local=restored.load(draft.id);
+   if(local?.responses.q1!==0||local.review[0]!=='q1'||local.inFlight.index!==1)throw Error('Draft missing after reopen');
+   await restored.stage({...draft,id:'another'});
+   await restored.clear(draft.id,true);
+   restored.close();
+   const check=await open('alice');
+   if(check.load(draft.id)||!check.load('another'))throw Error('Incorrect submission cleanup');
+   await check.logout();
+   const clean=await open('alice');
+   if(clean.load('another'))throw Error('Logout retained drafts');
+   clean.close();
+   second.close();
+   const other=await open('bob');
+   if(other.load(draft.id)?.index!==0)throw Error('Logout removed other account');
+   await other.logout();
+ }
  async function find(selector){
    if(selector.startsWith('.num')||selector.startsWith('.palette'))await openGrid();
    for(let i=0;i<100;i++){
@@ -137,7 +343,7 @@ async function journey(){
    if(name==='submit')await openGrid();
    else if(document.querySelector('#questions:popover-open'))await click('#questions .sheet-trigger');
    await click((name==='submit'?'#questions ':'')+'[data-do="'+name+'"]');
-   if(name==='submit')await click('#finish[open] .btn:last-child');
+   if(name==='submit')await click('#finish[open] [data-finish=submit]');
  }
  async function check(selector){
    await find(selector);
@@ -170,6 +376,15 @@ async function journey(){
    await click('.today-panel button:not([data-do])');
  }
  await check('.today-metrics progress[max="10"]');
+ await find('.today-next [data-do=drill][data-id=daily]');
+ if(innerWidth===320||innerWidth===390){
+   const row='.filter-row[aria-label="Filter by exam"]';
+   await click(row+' [data-value="sample"]');
+   const shown=[...document.querySelectorAll('.testcard:not([hidden])')];
+   if(!shown.length||shown.some(card=>card.dataset.exam!=='sample'))throw Error('Sample filter failed');
+   await click(row+' [data-value=""]');
+   if(document.querySelector('.testcard[hidden]'))throw Error('All tests filter failed');
+ }
  if(innerWidth===390||innerWidth===1366){
    const card=Array.from(document.querySelectorAll('.testcard')).find(c=>c.querySelector('h3').textContent==='Full simulation');
    await click('[data-do=start][data-id="'+card.querySelector('[data-do=start]').dataset.id+'"]');
@@ -224,7 +439,13 @@ async function journey(){
    await check('.workspace');
    const nextStep=await find('.today-next');
    if(!nextStep.textContent.includes('Full simulation'))throw Error('Resume priority missing');
-   await act('open');
+   const summary=await find('.resume-priority');
+   if(!summary.textContent.includes('Full simulation')||!summary.textContent.includes('Question 1 of 120')||
+      !summary.textContent.includes('IST')||summary.querySelector('progress').max!==120||summary.querySelector('progress').value!==1)
+     throw Error('Missing saved exam details');
+   const resume=await find('.today-next [data-do=open]');
+   if(resume.dataset.id!==summary.querySelector('button').dataset.id)throw Error('Inconsistent resume target');
+   await click(innerWidth===390?'.today-next [data-do=open]':'.resume-priority [data-do=open]');
    await find('.question[aria-label^="Question 1 of"]');
    if(document.querySelector('.option.selected'))throw Error('Clear lost on resume');
    await openGrid();
@@ -235,8 +456,25 @@ async function journey(){
    await find('.question[aria-label^="Question 1 of"]');
    await act('answer');
    await find('.option.selected');
+   await openGrid();
+   await click('#questions [data-do=submit]');
+   const counts=await find('#finish[open] #finish-summary');
+   if([...counts.querySelectorAll('b')].map(b=>b.textContent).join(',')!=='2,118,1'||
+      !counts.textContent.includes('(0 unanswered)')||!document.querySelector('.finish-clock').textContent)
+     throw Error('Incorrect submission summary');
+   await click('[data-finish=blank]');
+   await find('.question[aria-label^="Question 2 of"]');
+   await openGrid();
+   await click('#questions [data-do=submit]');
+   await click('[data-finish=flag]');
+   await find('.question[aria-label^="Question 1 of"] .option.selected');
    await act('submit');
    await check('.section-results article:nth-child(4)');
+   await check('.difficulty-results [data-level=hard]');
+   if(document.querySelectorAll('.difficulty-results article').length!==4||
+      !document.querySelector('[data-level=easy]').textContent.includes('-0.25 marks')||
+      !document.querySelector('[data-level=unrated]').textContent.includes('1.00 marks'))throw Error('Difficulty scoring');
+   if(document.querySelector('.score-math').textContent!=='Earned 1 − penalty 0.25 = 0.75 marks')throw Error('Penalty breakdown');
    if(document.querySelectorAll('.review-card').length!==120||document.querySelector('.score').textContent.trim()!=='0.75 / 120')throw Error('Full mock result');
    await act('home');
    await check('.workspace');
@@ -249,6 +487,13 @@ async function journey(){
  await find('.option.selected');
  await find('.option[aria-pressed=true]');
  await act('clear');
+ await find('.question progress[value="0"]');
+ await openGrid();
+ await click('#questions [data-do=submit]');
+ const cancel=await find('#finish[open] [data-finish=cancel]');
+ if(document.activeElement!==cancel||!document.querySelector('[data-finish=flag]').hidden)
+   throw Error('Expected safe initial focus and no flagged shortcut');
+ await click('[data-finish=cancel]');
  await find('.question progress[value="0"]');
  await act('answer');
  await act('mark');
@@ -268,8 +513,9 @@ async function journey(){
  await check('.review-card');
  await act('ranking');
  await check('#ranking p');
- if(innerWidth===1366){
-   if(!document.querySelector('#ranking').textContent.includes('first student'))throw Error('Solo ranking');
+ if([1366,320,390,768].includes(innerWidth)){
+   await find('#ranking .rank-pending');
+   if(document.querySelector('#ranking table'))throw Error('Premature ranking');
  }else{
    await check('#ranking .my-rank');
    if(document.querySelectorAll('#ranking .my-rank').length!==1)throw Error('Personal ranking');
@@ -285,9 +531,17 @@ async function journey(){
  await click('.bank form .actions button');
  await check('.bank article');
  await act('home');
+ await find('.today-focus [data-id=focus]');
  await act('progress');
  await check('.overview');
  await check('.subject-week');
+ await click('[data-tab=missed]');
+ const subjects=await find('#mistake-subject');
+ subjects.selectedIndex=1;
+ subjects.dispatchEvent(new Event('change'));
+ const visible=[...document.querySelectorAll('article[data-index]:not([hidden])')];
+ if(!visible.length||visible.some(card=>card.querySelector('.tag').textContent!==subjects.value))throw Error('Notebook filter');
+ await click('[data-tab=progress]');
  await click('[data-id=focus]');
  await check('.question');
  if(!document.querySelector('.exam-top').textContent.includes('Topic practice'))throw Error('Focus drill missing');
@@ -297,6 +551,9 @@ async function journey(){
  await act('study');
  await check('.study');
  await check('.weekly-plan .plan-day:nth-of-type(7)');
+ const suggestion=await find('#suggest-goal');
+ await click('#suggest-goal');
+ if(document.querySelector('#daily-goal input').value!==suggestion.dataset.target)throw Error('Goal suggestion');
  (await find('#daily-goal input')).value='15';
  await click('#daily-goal button');
  await find('.weekly-plan');
@@ -308,6 +565,12 @@ async function journey(){
    await find('.workspace');
    await act(action);
    await check(target);
+   if(action==='saved'){
+     const filter=await find('#bookmark-subject');
+     filter.selectedIndex=1;
+     filter.dispatchEvent(new Event('change'));
+     await find('[data-saved]:not([hidden])');
+   }
  }
  await act('home');
  await act('notifications');
@@ -463,6 +726,7 @@ async function journey(){
    await act('bank');
    await check(innerWidth<=1020?'.filter-row[aria-label=Queue]':'#queue');
    await chooseQueue('approve');
+   (await find('[data-answer]')).value='1';
    await click('[data-bank=apply]');
    if(!document.querySelector('#decision').textContent.includes('Complete'))throw Error('Missing rights accepted');
    (await find('#batch-label textarea')).value='Original test fixture';
@@ -542,4 +806,61 @@ async function journey(){
  await act('logout');
  await check('[data-mode=login]');
  return issues;
+}
+
+async function accessJourney(send,url){
+ async function evaluate(expression){
+   const {result,exceptionDetails}=await send('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true});
+   if(exceptionDetails)throw Error(result.description);
+   return result.value;
+ }
+ async function wait(condition){
+   for(let i=0;i<80;i++){
+     if(await evaluate(condition))return;
+     await new Promise(r=>setTimeout(r,75));
+   }
+   throw Error(condition+' failed. Focus '+await evaluate('document.activeElement.outerHTML.slice(0,120)'));
+ }
+ async function key(key,code){
+   for(const type of ['keyDown','keyUp'])await send('Input.dispatchKeyEvent',{type,key,text:code===13&&type==='keyDown'?String.fromCharCode(13):undefined,windowsVirtualKeyCode:code});
+ }
+ await send('Emulation.setDeviceMetricsOverride',{width:320,height:640,mobile:true,deviceScaleFactor:1});
+ await send('Page.navigate',{url});
+ await wait("!!document.querySelector('form[data-mode=login]')");
+ await key('Tab',9);
+ await wait("document.activeElement.matches('.skip-main')");
+ await key('Enter',13);
+ await wait("document.activeElement.id==='view'");
+ await evaluate('('+tabAction+')("setup")');
+ await send('Page.reload');
+ await new Promise(r=>setTimeout(r,400));
+ await wait("!!document.querySelector('.resume-priority button')");
+ await evaluate(`document.documentElement.style.fontSize='200%';
+   const original=window.fetch;
+   window.fetch=async(...args)=>{
+     if(args[0].startsWith('/api/attempts/')&&!args[1].body)await new Promise(r=>setTimeout(r,1500));
+     return original(...args);
+   };
+   document.querySelector('.resume-priority button').focus();true`);
+ await key('Enter',13);
+ await wait("!!document.querySelector('#request-status').textContent");
+ await wait("document.activeElement.matches('.question')&&!document.querySelector('#request-status').textContent");
+ await key('Tab',9);
+ await wait("document.activeElement.matches('.option')");
+ await key('Enter',13);
+ await wait("document.activeElement.matches('.option.selected')&&!document.querySelector('nav').inert");
+ await evaluate("document.querySelector('.exam-grid>.sheet-trigger').focus()");
+ await key('Enter',13);
+ await wait("document.activeElement.matches('#questions .sheet-trigger')");
+ await key('Escape',27);
+ await wait("document.activeElement.matches('.exam-grid>.sheet-trigger')&&!document.querySelector('#questions:popover-open')");
+ await key('Enter',13);
+ await wait("!!document.querySelector('#questions:popover-open')");
+ await evaluate("document.querySelector('#questions [data-do=submit]').focus()");
+ await key('Enter',13);
+ await wait("document.activeElement.matches('[data-finish=cancel]')");
+ await wait("document.documentElement.scrollWidth<=innerWidth&&document.querySelector('#finish').scrollWidth<=document.querySelector('#finish').clientWidth");
+ await key('Escape',27);
+ await wait("document.activeElement.matches('.exam-grid>.sheet-trigger')&&!document.querySelector('#finish').open");
+ console.log('Keyboard, slow resume and 200% root text passed');
 }

@@ -24,17 +24,31 @@ Baseline: local 135 tests, SQLite smoke, six browser widths (320-1366 px), 12 si
 
 ### Week 2 | v0.3 | P0 examination integrity
 
-- [ ] Add account- and attempt-scoped IndexedDB recovery with logout/submission cleanup. Show pending count, last confirmed save, retry and explicit conflict resolution.
+- [x] 1 January 2027 local implementation. Show distinct pending questions and the time of the last server acknowledgement during the current exam session. Navigation alone does not count as a changed question.
+- [x] Add account- and attempt-scoped IndexedDB recovery with logout/submission cleanup. Edge storage checks cover database reopen without session storage, isolation and cleanup.
+- [x] 1 January 2027. Verify recovery after forced Edge termination with committed IndexedDB drafts, both unchanged and with a competing API write. Confirm merge preserves independent answers. Test cancellation, stale confirmation and deadline expiry in the local suite.
+- [x] Two live Edge tabs (local SQLite). Merge a stale navigation change without losing the other tab's answer. Hold both submit requests until both arrive and check for one final revision, identical results and no early key exposure.
+- [x] Check all 7,381 correct / wrong / blank combinations on a 120-question paper under each of two marking schemes (+1 / -0.25 and +1.25 / -0.33). Fix half-percent rounding for new results. Preserve stored results.
+- [ ] Verify sign-out and competing drafts across physical devices and independent sessions.
 - [ ] Exercise rapid changes, network loss, lost acknowledgements, reload, browser termination, multiple tabs, device switch, server restart, duplicate submission and offline expiry. Enforce server deadlines and preserve the last acknowledged state.
 - [ ] Verify known scores, penalties, corrections and historical results. Require zero lost confirmed answers, duplicate results, incorrect scores or early key exposure.
-- [ ] Benchmark PostgreSQL with 100 concurrent students including synchronized submissions. Target p95 save <500 ms and submit <2 s. Inspect slow queries and pool waits before tuning.
-- [ ] Automate backup checks and rehearse isolated restore. Compare accounts, answers, attempts and scores. Target <=15 minutes lost data and <=60 minutes recovery.
+- [x] 1 January 2027. Two local PostgreSQL 17.6 runs with 100 concurrent students, synchronized submission and 300 measured attempts per run. Save p95 194/205 ms (<500), submit p95 375/355 ms (<2000). All scores matched 95/120. Pool acquisition p95 106/101 ms vs query p95 7.9/7.6 ms. Attempt and correction reads were among the slower frequent queries. Leave the five-connection pool unchanged pending staging evidence.
+- [ ] Repeat on isolated staging with realistic autosave frequency, network latency and monitoring before estimating production capacity.
+- [x] 1 January 2027 local PostgreSQL 17.6 drill. Verified snapshot in 471 ms, restore and checks in 4,994 ms. Compared all application rows except intentionally excluded sessions and recovery codes. Verified 102 accounts, 400 completed exams and one resumed exam. Added ten-minute watcher and independent freshness check.
+- [ ] On staging, configure protected off-host retention, alert delivery and supervised backups. Simulate host loss and time recovery through traffic cutover. Verify <=15 minutes lost data and <=60 minutes recovery before production.
 
-### Week 3 | v0.4 | P1 mobile and student experience
+### Week 3 | v0.4 | P1 mobile and student experience (in progress)
 
-- [ ] Prioritize resume, daily practice, weak topics and progress. Simplify filters into horizontal one-tap chips. Verify sticky controls, question drawer, safe areas and submission summary.
-- [ ] Test Android and iOS devices, both themes, slow connections, large text, keyboard and screen readers. Cover loading, empty, offline and retry states.
-- [ ] Add or refine bookmarks, mistake notebook, revision goals and actionable results with time, difficulty, accuracy and penalty analysis. Show ranks only for meaningful cohorts.
+- [x] Dashboard resume. Show the earliest deadline in IST, test title, last saved question, answered count and progress. Resume from the dashboard or Today. Verify multiple open tests and restored PostgreSQL progress.
+- [x] Hide empty general and sample categories. Verify one-tap sample filtering and reset on 320 and 390 px browser layouts.
+- [x] Today prioritizes an open exam, then due revision and targeted topic practice. Start an available daily quiz directly and suppress repeat starts for the same IST day.
+- [x] Update mobile sticky controls and safe-area spacing. Show time remaining, answered, unanswered and flagged counts in the submission dialog. Jump to the first blank or flagged question and preserve saved answers. Default focus to Return to test.
+- [ ] Verify sticky controls and the drawer on physical devices with cutouts, gesture navigation and large text. Review progress and result actions.
+- [x] Add a keyboard and delayed resume check at 320 px with 200% root text. Verify skip navigation, answer focus through autosave, drawer and confirmation Escape, loading status and dialog overflow.
+- [ ] Test physical Android and iOS devices in both themes with OS text scaling and screen readers. Cover loading, empty, offline and retry states under network throttling.
+- [x] Show elapsed exam time, earned marks and total and subject penalties from the original attempt. Link results to the mistake notebook and study plan. Filter missed questions by subject. Suggest a daily goal from recent active days, with explicit save.
+- [x] Group results by recorded difficulty with an unrated fallback, filter bookmarks by subject and withhold mock rankings until five distinct students complete the same revision. Competition standings remain separate.
+- [ ] Track intermittent browser timeout navigating to question 2. Record the failing step if it recurs.
 
 ### Week 4 | v0.5 | Content and administration (start editorial work in week 1)
 
@@ -224,3 +238,51 @@ Core domain: User, Exam, ExamPattern, Subject, Topic, Question, QuestionOption, 
 - The local beta generator produced 27 numeric prompt groups with at least three variants each, covering 120 aptitude, 90 reasoning and 60 computer questions. Review these in the admin content panel. Keep historical papers intact.
 - Resolve local changes against the current remote branch before rollout. Run container and PostgreSQL checks in staging. Confirm /api/health returns JSON ok and /api/ready returns JSON ready after cold start. For any incident capture status, time, request ID and duration. Check Render restarts and database connectivity at the same time. A wake page alone does not prove a failed save.
 - Live DNS resolution failed from the local runner. Deployment, live database checks, verified exam mapping and content replacement remain outstanding.
+
+### Phase 4 content quality and administration | 1 January 2027
+
+- Local read-only audit found 480 approved records, zero eligible under independent review and rights checks, no exact prompt/context duplicates and 27 repeated numeric patterns. No saved exam syllabus was available to measure coverage.
+- Recalculated 120 aptitude keys from the displayed prompts with no discrepancies. The other 360 need manual verification. Approval now rejects detected mismatches and missing or ambiguous numeric answers on supported problems.
+- Before expansion, have an editor verify the syllabus and map topics. Review the 27 patterns, resubmit legacy records for independent review with documented rights and recheck eligibility and coverage. Keep historical attempts unchanged.
+
+#### Extended answer audit, 1 January 2027
+
+- Local SQLite, read only. Checked 360 of 480 current records. Two lack the correct option (10:20 requires 170 degrees and the gerund of see is seeing). Five more contain the misspelled distractor seing. Review all seven in Admin > Content quality and replace through reviewed revisions before release.
+- Fresh generator output passes 360 automated checks after correcting the spelling. The 60 computer definitions and 60 vocabulary items still require manual verification. Automated results do not grant editorial approval.
+- 162 tests passed, including alternative keys for all 360 supported questions.
+
+#### Reference checks and Constable coverage, 1 January 2027
+
+- Added fixed reference checks for 60 computer definitions and 60 vocabulary items. These expectations protect against key changes and do not establish independent editorial approval. All 480 fresh items passed, including tests that reject each of the three alternative keys.
+- Local read-only audit flagged eight existing records, including an ambiguous anxious item offering both worried and keen. Fresh generation now supplies sentence context. Review all eight before release.
+- Admin shows the existing Constable section targets separately from generic 120-question readiness. Inventory can fill 65 of 100 slots before review. India GK needs 25 and J&K GK needs 10. Zero slots currently qualify after review and rights checks. Topic-level mapping remains pending. 164 tests passed.
+
+#### Local correction queue, 1 January 2027
+
+- Appended eight beta-auto-correction revisions under the original IDs in local SQLite. All eight are awaiting independent review. The other 472 legacy records still lack eligibility evidence. No approvals granted.
+- Confirmed 480 distinct current records, 480 checks, zero flagged answers and zero duplicate prompt/context groups. Compared all 480 original revisions, four mock revisions and two attempts before and after with no changes.
+- Repeat-import regression passed in isolated SQLite. All 165 tests passed. The 35 GK drafts already in the repository remain outside the local bank. Next verify their topic mappings and sources before import.
+
+#### GK draft import and Constable mapping, 1 January 2027
+
+- Checked 35 answer keys against public sources. Imported 25 India GK and 10 J&K GK drafts locally under the existing beta author. Repeat import added zero. Original attempts and mock revisions unchanged.
+- Mapped ten represented GK topic groups to Annexure A for items 323 and 324. Treat 2025 Nobel Peace Prize questions as international events and revisit their currency before release. Subject capacity is 100/100. Eligible capacity remains 0/100. This does not establish full topic coverage.
+- 515 active questions checked, zero flagged keys or exact duplicates. 166 tests passed. Review eight corrected revisions, submit the 35 drafts for independent review and resolve missing review evidence on the other 472 records.
+
+#### Independent review workflow, 1 January 2027
+
+- Reviewer bank responses hide stored keys and explanations, and block history while an independent decision is pending. Each approval requires an answer and usage-rights reference. Bulk decisions require one choice per question.
+- Mismatches create a draft revision with feedback and a disagreement event. Admin content quality shows eligibility, unresolved disagreements and other change requests. Legacy approvals without a recorded matching answer require fresh review before reuse.
+- Report corrections now return the affected bank question to review. Published snapshots and historical attempts remain unchanged. Local tests passed (168 automated, six browser widths). No actual editorial decisions made.
+
+#### Phase 5 student analytics and adaptive practice | 2 January 2027
+
+- Score history now shows elapsed seconds per answered question, answer accuracy and time budget per question. Elapsed time includes pauses and skipped questions. Repeat comparisons require the same mock revision and five or more answers in each timed attempt. Practice sessions and competitions have no repeat comparisons.
+- Focus drills rank recent topic mistakes using wrong / (answered + 2) to reduce the impact of isolated errors. The revision schedule distinguishes overdue items and previously missed questions. These groups may overlap.
+- Local verification passed 172 automated tests and six browser widths (320, 390, 768, 844, 1024, 1366). Physical-device checks and independent bank approval remain pending.
+
+#### Phase 5.2 question timing | 2 January 2027
+
+- Timed attempts collect visible milliseconds by question position, combining revisits and excluding hidden tabs and the submission dialog. Session storage checkpoints support same-tab reloads. The server accepts bounded cumulative timing with answer saves and submission. Timing is optional and does not affect grading.
+- Answer review highlights questions over budget. Progress groups timed questions by subject and topic, with average time, skips, accuracy and advice after three observations. Only observations of at least one second contribute. Visible idle time counts. Automatic expiry can miss time since the last save.
+- Passed 175 automated tests and six browser widths locally. Physical device validation remains pending.

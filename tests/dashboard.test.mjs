@@ -28,6 +28,8 @@ test('dashboard masks early scores and finalizes expired attempts once',async t=
   assert.equal('score' in hidden,false);
   assert.equal('max' in hidden,false);
   assert.equal(open.submittedAt,null);
+  assert.deepEqual(open.progress,{question:1,total:24,answered:0});
+  assert.equal('progress' in hidden,false);
   now=active.deadline;
   const [released,expired]=await history(session);
   assert.equal(released.score,0);

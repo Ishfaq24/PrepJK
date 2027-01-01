@@ -147,3 +147,74 @@ test('weekly schedule carries overdue reviews across months and recalculates goa
  plan.target=1;
  assert.equal(weeklySchedule(plan).at(-1).backlog,4);
 });
+
+test('progress compares timed repeats and keeps cached pace stable',async t=>{
+  const {call,start,finish,advance}=await setup(t);
+  const answers={q1:0,q2:1,q3:2,q4:3,q5:1};
+  const first=await start();
+  advance(150000);
+  await finish(first,answers);
+  const prior=await call('/progress');
+  assert.equal(prior.trend[0].pace.seconds,30);
+  assert.equal(prior.trend[0].pace.total,24);
+  assert.equal(prior.trend[0].pace.change,undefined);
+  const next=await start();
+  advance(100000);
+  await finish(next,answers);
+  const data=await call('/progress');
+  assert.deepEqual(data.trend[0].pace.change,{seconds:-10,accuracy:0});
+  assert.deepEqual((await call('/progress')).trend,data.trend);
+  const short=await start();
+  advance(30000);
+  await finish(short,{q1:0});
+  assert.equal((await call('/progress')).trend[0].pace.change,undefined);
+});
+
+test('pace separates different mock revisions and skips empty submissions',async()=>{
+  const {summarize}=await import('../mvp/progress.mjs');
+  const rows=Array.from({length:5},(_,i)=>({q:{id:String(i),subject:'Math'},state:'correct'}));
+  const base={startedAt:0,submittedAt:80000,deadline:60000,result:{score:5,max:5,rows}};
+  const data=summarize([{...base,mockKey:'v2'},{...base,mockKey:'v1',submittedAt:40000},
+    {...base,submittedAt:20000,result:{score:0,max:5,rows:[]}}],new Map());
+  assert.equal(data.trend[0].pace.seconds,12);
+  assert.equal(data.trend[0].pace.change,undefined);
+  assert.equal(data.trend[2].pace,null);
+});
+
+test('question time persists on save, ignores invalid telemetry and never affects marks',async t=>{
+  const {call,start,advance}=await setup(t);
+  const a=await start(),path='/attempts/'+a.id;
+  const timeMs=Array(24).fill(0);
+  timeMs[0]=12000;
+  advance(15000);
+  const payload={index:1,responses:{q1:0},review:[],timeMs};
+  await call(path,{...payload,seq:0},'PUT');
+  assert.deepEqual((await call(path)).timeMs,timeMs);
+  let seq=1;
+  for(const invalid of [[1],Array(24).fill(-1),Array(24).fill(999999),Array(24).fill('1')]){
+    const saved=await call(path,{...payload,seq:seq++,timeMs:invalid},'PUT');
+    assert.deepEqual(saved.timeMs,timeMs);
+    assert.equal(saved.responses.q1,0);
+  }
+  advance(10000);
+  timeMs[1]=9000;
+  const {result}=await call(path+'/submit',{seq,timeMs});
+  assert.equal(result.score,-0.25);
+  assert.equal(result.rows[0].timeMs,12000);
+  assert.equal(result.rows[1].timeMs,9000);
+  assert.equal(result.rows[2].timeMs,undefined);
+  const report=await call('/progress');
+  assert.equal(report.topicPace.find(t=>t.topic==='Percentages').seconds,12);
+  assert.equal(report.topicPace.find(t=>t.topic==='Number series').accuracy,null);
+  assert.deepEqual((await call('/progress')).topicPace,report.topicPace);
+});
+
+test('time advice uses the actual question budget and excludes untimed history',async()=>{
+  const {summarize}=await import('../mvp/progress.mjs');
+  const q={id:'a',subject:'Math',topic:'Ratio'};
+  const rows=[0,1,2,3].map(i=>({q:{...q,id:String(i)},state:'correct',timeMs:i===3?undefined:19000}));
+  const attempt={startedAt:0,submittedAt:60000,deadline:60000,result:{rows,score:4,max:4}};
+  const [topic]=summarize([attempt],new Map()).topicPace;
+  assert.deepEqual([topic.visits,topic.seconds,topic.budgetSeconds,topic.over,topic.accuracy],[3,19,15,3,100]);
+  assert.match(topic.advice,/second pass/);
+});

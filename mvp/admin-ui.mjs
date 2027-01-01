@@ -18,7 +18,7 @@ function group(title,values){
     `<div class="admin-bar"><span>${label==='review'?'In review':label}</span><meter aria-label="${label}" min="0" max="${total||1}" value="${n}"></meter><b>${n}</b></div>`).join('')}</article>`;
 }
 
-function qualityReport({duplicates,conflicts,reports,templates=[]},esc){
+function qualityReport({progress,gkTopics=[],sections,answers,duplicates,conflicts,reports,templates=[]},esc){
   return `<article class="card spaced readiness"><h2>Exam readiness</h2>
     <p>Up to 50 points for the share of syllabus topics covered and 50 for distinct approved questions toward a 120-question paper. The score is a planning estimate. Check the actual exam blueprint before publishing.</p>
     <p class="muted">Each prompt and context counts once per exam. Conflicting approved keys and corrected revisions are excluded.</p>
@@ -28,13 +28,31 @@ function qualityReport({duplicates,conflicts,reports,templates=[]},esc){
       ${table(['Subject','Topic','Available','Unrated'],r.topics.sort((a,b)=>a.count-b.count).map(t=>[esc(t.subject),esc(t.topic),t.count||'<strong>Missing</strong>',t.unrated]),'No topics.')}
     </details>`).join('')||'<p>Add an active exam syllabus to assess coverage.</p>'}
     </article>
+    ${progress?`<article class="card spaced"><h2>Independent review</h2>
+      <p>${progress.eligible} of ${progress.active} active questions eligible for use</p>
+      <progress aria-label="Eligible questions" value="${progress.eligible}" max="${progress.active||1}"></progress>
+      <p>Open answer disagreements: ${progress.disagreements} · Other change requests: ${progress.returned}</p>
+      ${link('bank','Open review queue')}</article>`:''}
+    ${sections?`<article class="card spaced"><h2>Constable (Armed/IRP/SDRF) · 100 questions</h2>
+      <p>Slots by subject for items 323 and 324. Inventory includes unreviewed questions. Each column is capped at the section target. Verify individual topics before publishing.</p>
+      ${table(['Section','Target','Inventory slots','Eligible slots','Still needed'],sections.map(s=>[esc(s.subject),s.target,s.inventory,s.eligible,s.target-s.eligible]),'')}
+    </article>`:''}
+    ${gkTopics.length?`<article class="card spaced"><h2>Mapped GK questions</h2>
+      <p>Only topics represented by the source-checked draft set appear here. Counts include distinct prompts across active revisions.</p>
+      ${table(['Section','Syllabus topic','Inventory','Eligible'],gkTopics.map(t=>[esc(t.section),esc(t.topic),t.count,t.eligible]),'')}
+    </article>`:''}
+    ${answers?`<article class="card spaced"><h2>Answer checks</h2>
+      <p>Across active revisions, ${answers.checked} checked against rules or reference answers, ${answers.issues.length} flagged and ${answers.manual} outside automated coverage. All require independent editorial review.</p>
+      <p>Approved questions failing eligibility checks &middot; ${answers.ineligible}. Check reviewer identity, usage rights and flagged answers before publishing.</p>
+      ${table(['Reference','Status','Problem','Expected','Question'],answers.issues.map(i=>[esc(i.id.slice(0,8)),esc(i.status),esc(i.issue),esc(String(i.expected)),esc(i.prompt)]),'No calculation discrepancies detected.')}
+      </article>`:''}
     ${templates.length?`<article class="card spaced"><h2>Repeated number patterns (${templates.length})</h2>
       <p>Three or more prompts differ only in their numbers. Review these before publishing a full mock.</p>
       ${table(['Subject','Variants','Example'],templates.map(g=>[esc(g.subject),g.count,esc(g.prompt)]),'')}
     </article>`:''}
     <article class="card spaced duplicates"><h2>Repeated questions (${duplicates.length})</h2>
     <p>${conflicts} groups have conflicting approved answers for the same options. Review copies before archiving any question.</p>
-    ${duplicates.sort((a,b)=>Number(b.conflict)-Number(a.conflict)).map(g=>`<details class="spaced"><summary>${g.conflict?'Conflicting keys':'Repeated prompt'} &middot; ${esc(g.prompt)}</summary>
+    ${duplicates.sort((a,b)=>Number(b.conflict)-Number(a.conflict)).map(g=>`<details class="spaced"><summary>${g.conflict?'Conflicting keys':g.disagreement?'Check draft keys':'Repeated prompt'} &middot; ${esc(g.prompt)}</summary>
       ${g.context?`<p>${esc(g.context)}</p>`:''}
       ${table(['Reference','Status','Subject / topic','Key','Source'],g.copies.map(c=>[esc(c.id.slice(0,8)),esc(c.status),esc(c.subject)+' / '+esc(c.topic),esc(c.answer),esc(c.source)]),'')}
     </details>`).join('')||'<p>No repeated prompts with matching context.</p>'}

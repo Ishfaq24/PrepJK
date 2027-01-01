@@ -1,6 +1,6 @@
 import {DatabaseSync} from 'node:sqlite';
 import {randomUUID} from 'node:crypto';
-import {mkdirSync,openSync,closeSync,unlinkSync,linkSync} from 'node:fs';
+import {mkdirSync,openSync,closeSync,unlinkSync,linkSync,renameSync,rmSync} from 'node:fs';
 import {dirname} from 'node:path';
 import {postgresPool} from './postgres.mjs';
 import {latest,tablesAt,migrateSQLite,migratePostgres} from './migrations.mjs';
@@ -57,6 +57,17 @@ export async function exportRows(client,db){
   }catch(error){db.exec('ROLLBACK');throw error;}
 }
 
+export function publishBackup(temp,file){
+  try{linkSync(temp,file);}
+  catch(error){
+    if(process.platform!=='win32'||!['EPERM','ENOSYS','ENOTSUP'].includes(error.code))throw error;
+    // Some Windows filesystems forbid hard links. Reserve exclusively before replacing our placeholder.
+    closeSync(openSync(file,'wx',0o600));
+    try{renameSync(temp,file);}
+    catch(failure){unlinkSync(file);throw failure;}
+  }
+}
+
 export async function backupPostgres(url,file){
   mkdirSync(dirname(file),{recursive:true});
   const temp=file+'.partial-'+randomUUID();
@@ -66,8 +77,8 @@ export async function backupPostgres(url,file){
     try{
       await transaction(url,'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY',client=>exportRows(client,db));
     }finally{db.close();}
-    linkSync(temp,file); // Publish only after commit, without overwriting an existing file.
-  }finally{unlinkSync(temp);}
+    publishBackup(temp,file); // Publish only after commit, without overwriting an existing file.
+  }finally{rmSync(temp,{force:true});}
 }
 
 export async function importRows(client,db){

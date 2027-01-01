@@ -33,7 +33,8 @@ export async function attemptHistory(db,owner){
       }
       const {submittedAt,deadline,competition,practice,startedAt,result}=a;
       const title=a.snapshot.title,count=a.snapshot.questions?.length??0;
-      item={seq,title,count,bytes:Buffer.byteLength(state),a:{submittedAt,deadline,competition,practice,startedAt,result}};
+      const mockKey=(!practice&&!competition&&a.snapshot.id)?JSON.stringify([a.snapshot.id,a.snapshot.revision??1]):null;
+      item={seq,title,count,bytes:Buffer.byteLength(state),a:{mockKey,submittedAt,deadline,competition,practice,startedAt,result}};
     }
     history.push({id,a:item.a,title:item.title,count:item.count});
     if(bytes+item.bytes<=limit){

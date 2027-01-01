@@ -1,7 +1,8 @@
 import {renderContext} from './formats.mjs';
-import {correctionNote,reportForm,openReports} from './reports-ui.mjs';
-import {outbox,edits,synchronize} from './offline.mjs';
-const queue=outbox(()=>sessionStorage);
+import {retryQuestion,correctionNote,reportForm,openReports} from './reports-ui.mjs';
+import {questionClock,mergeDraft,recoveryQueue,pendingQuestions,edits,synchronize} from './offline.mjs';
+let queue;
+let confirmed,lastSave;
 let retryAt=0,conflict=false,expires=0;
 const view=document.querySelector('#view'),notice=document.querySelector('[role=alert]');
 const nav=document.querySelector('nav');
@@ -27,7 +28,20 @@ async function api(path,body,method=body?'POST':'GET'){
     throw Error('Invalid attempt response. Please retry.');
   return data;
 }
+const timing=questionClock();
+const timingKey=id=>'prepjk.time.'+id;
+function checkpoint(){
+  timing.pause();
+  if(active)try{sessionStorage.setItem(timingKey(active.id),JSON.stringify(timing.snapshot()));}catch{}
+}
+function resumeClock(){
+  if(active)timing.show(active.index,!document.hidden&&!document.querySelector('#finish')?.open);
+}
+document.addEventListener?.('visibilitychange',()=>document.hidden?checkpoint():resumeClock());
+globalThis.addEventListener?.('pagehide',checkpoint);
+globalThis.addEventListener?.('pageshow',resumeClock);
 function reset(){
+  timing.pause();
   globalThis.onresize=null;
   clearInterval(timer);
   active=null;
@@ -53,6 +67,16 @@ function login(mode='login',email=''){
     <p class="muted">Use a unique password for your PrepJK account.</p></form></div>`;
   view.querySelector('[name=email]').value=email;
 }
+function resumeDetails(attempt){
+  const p=attempt.progress;
+  const deadline=new Date(attempt.deadline).toLocaleString('en-IN',{
+    timeZone:'Asia/Kolkata',day:'numeric',month:'short',hour:'numeric',minute:'2-digit',second:'2-digit'
+  });
+  return '<div class="resume-details">'+(p?
+    '<span>Question '+p.question+' of '+p.total+' &middot; '+p.answered+' answered</span>'+
+    '<progress aria-label="Questions answered" value="'+p.answered+'" max="'+p.total+'"></progress>':'')+
+    '<span>Ends '+esc(deadline)+' IST</span></div>';
+}
 function historyCards(items){
   return items.map(h=>`<article class="card resume"><div><strong>${esc(h.title)}</strong>
   <p>${h.waiting?'Results at '+new Date(h.deadline).toLocaleString():h.submittedAt===null?'Deadline '+new Date(h.deadline).toLocaleString():h.score+' / '+h.max+' marks · '+new Date(h.submittedAt).toLocaleString()}</p></div>
@@ -60,18 +84,31 @@ function historyCards(items){
 }
 async function loadToday(panel,resumeTest){
   try{
+    panel.setAttribute('aria-busy','true');
     const response=await fetch('/api/progress/today',{signal:AbortSignal.timeout(12000)});
     if(!response.ok)throw Error();
-    const {daily,target,streak,best,week,due,focus}=await response.json();
+    const {daily,target,streak,best,week,due,quizCount,focus}=await response.json();
     if(!panel.isConnected)return;
+    panel.setAttribute('aria-busy','false');
     const done=daily.at(-1).count;
     let next=button('practice','Choose a quiz','','btn outline');
-    if(resumeTest)next='<strong>Continue '+esc(resumeTest.title)+'</strong> &middot; Your timer is running.';
-    else if(due)next=button('practice','Review due questions ('+due+')');
-    else if(focus)next='<p>'+esc(focus.subject)+' &middot; '+focus.wrong+' of '+focus.answered+' incorrect'+
-      (focus.answered<5?' &middot; Limited evidence':'')+'</p><button class="btn" data-do="drill" data-id="focus" data-focus="'+
-      esc(focus.key).replaceAll('"','&quot;')+'">Practise '+esc(focus.topic)+' ('+focus.count+' min)</button><small>Graded practice &middot; +1 correct, -0.25 wrong</small>';
-    else if(done>=target)next=button('progress','Review your progress','','btn outline');
+    if(resumeTest)next='<p>'+esc(resumeTest.title)+' &middot; Timer running</p>'+button('open','Resume test',resumeTest.id);
+    else{
+      if(due){
+        const count=Math.min(due,10);
+        next='<p>'+due+' due for revision</p>'+button('drill','Review '+count+' now ('+count+' min)','revision');
+      }else if(focus)next='';
+      else if(done>=target)next=button('progress','Review your progress','','btn outline');
+      else if(quizCount)next=button('drill','Start daily quiz ('+quizCount+' min)','daily');
+      if(focus){
+        next+='<div class="today-focus"><strong>'+esc(focus.topic)+'</strong><p>'+esc(focus.subject)+
+          ' &middot; '+focus.wrong+' of '+focus.answered+' recent questions incorrect'+
+          (focus.answered<5?' &middot; Limited evidence':'')+'</p><button class="btn'+(due?' outline':'')+
+          '" data-do="drill" data-id="focus" data-focus="'+esc(focus.key).replaceAll('"','&quot;')+
+          '">Practise topic ('+focus.count+' min)</button></div>';
+      }
+      if(due||focus||(quizCount&&done<target))next+='<small>Timed practice &middot; +1 correct, -0.25 wrong, 0 skipped</small>';
+    }
     panel.innerHTML=`<div class="section-head"><h2>Today</h2>${button('study','Edit goal','','btn outline')}</div>
       <div class="today-metrics">
         <div><span>Daily goal</span><b>${done} / ${target}</b><progress aria-label="Daily goal" value="${Math.min(done,target)}" max="${target}"></progress>
@@ -81,6 +118,7 @@ async function loadToday(panel,resumeTest){
       </div><div class="today-next"><h3>Up next</h3>${next}</div>`;
   }catch{
     if(!panel.isConnected)return;
+    panel.setAttribute('aria-busy','false');
     panel.innerHTML='<p>Today’s summary is unavailable. Your tests are still below.</p><button class="btn outline">Retry summary</button>';
     panel.querySelector('button').onclick=()=>{
       panel.textContent='Loading your summary…';
@@ -110,10 +148,13 @@ async function home(afterAuth=false){
     ${d.role==='admin'?'<button class="navlink" data-do="stats">Admin</button>':''}
     <button class="navlink" data-do="logout">Sign out</button>`;
   const showFilters=d.tests.some(t=>t.exam)||(d.tests.some(t=>t.sample)&&d.tests.some(t=>!t.sample));
+  queue?.close();
+  queue=await recoveryQueue(d.accountId);
   const waiting=d.history.find(h=>queue.load(h.id));
   if(waiting)return resume(waiting.id);
   const finished=d.history.filter(h=>h.submittedAt!==null);
-  const resumeTest=d.history.find(h=>h.submittedAt===null&&!h.waiting);
+  const resumeTest=d.history.filter(h=>h.submittedAt===null&&!h.waiting)
+    .sort((a,b)=>a.deadline-b.deadline)[0];
   const nextTest=d.tests[0];
   const ongoing=d.history.length-finished.length;
   view.innerHTML=`<div class="workspace"><aside class="desk card"><strong>${esc(d.name||d.email)}</strong><small>${esc(d.role)}</small>
@@ -138,7 +179,8 @@ async function home(afterAuth=false){
   ${d.role==='admin'?button('exams','Manage exams')+button('mocks','Manage mocks'):''}
   </div></aside><div class="practice">
   <section class="summit"><small>JKSSB PREPARATION</small><h1>My practice</h1>
-  ${resumeTest?button('open','Resume test',resumeTest.id):nextTest&&(!d.total||d.role!=='student')?button('start','Start '+esc(nextTest.title),nextTest.id+':'+nextTest.revision):''}
+  ${resumeTest?'<div class="resume-priority"><strong>'+esc(resumeTest.title)+'</strong>'+resumeDetails(resumeTest)+
+    button('open','Resume test',resumeTest.id)+'</div>':nextTest&&(!d.total||d.role!=='student')?button('start','Start '+esc(nextTest.title),nextTest.id+':'+nextTest.revision):''}
   <div class="totals"><span><b>${d.tests.length}</b> Available</span><span><b>${ongoing}</b> In progress</span><span><b>${d.total-ongoing}</b> Completed</span></div>
   <svg viewBox="0 0 400 200" aria-hidden="true"><circle cx="292" cy="68" r="43" fill="#e8d99b"/>
   <path fill="#548d83" d="M0 200L130 72 168 103 243 14 400 181V200Z"/>
@@ -154,7 +196,8 @@ async function home(afterAuth=false){
   ${d.next?'<button class="btn outline" id="older">Load older attempts</button>':''}</details>`:''}
   <h2 class="spaced">Practice tests</h2><p>Choose one answer per question. Unanswered questions score zero. The timer continues when you leave.</p>
   ${showFilters?`<label>Filter by exam <select id="exam-filter"><option value="">All tests</option>
-  <option value="general">General practice</option><option value="sample">Samples</option>
+  ${d.tests.some(t=>!t.exam&&!t.sample)?'<option value="general">General practice</option>':''}
+  ${d.tests.some(t=>!t.exam&&t.sample)?'<option value="sample">Samples</option>':''}
   ${[...new Map(d.tests.filter(t=>t.exam).map(t=>[t.exam.id,t.exam.name]))].map(([id,name])=>`<option value="${id}">${esc(name)}</option>`).join('')}</select></label>`:''}
   <div class="catalogue">${d.tests.map(t=>`<article class="card testcard" data-exam="${t.exam?.id??(t.sample?'sample':'general')}"><span class="tag">${t.sample?'Sample':'Published mock'}</span><h3>${esc(t.title)}</h3>
   ${t.exam?`<details><summary>${esc(t.exam.name)} · Syllabus v${t.exam.revision}</summary>${t.exam.subjects.map(s=>`<p><b>${esc(s.name)}</b> · ${esc(s.topics.join(', '))}</p>`).join('')}</details>`:''}
@@ -221,29 +264,70 @@ function filterRow(select,name){
     if(selected)row.scrollLeft=selected.offsetLeft-8;
   });
 }
-function confirmSubmission(a){
-  const answered=Object.keys(a.responses).length;
+async function confirmSubmission(a){
+  const answered=Object.keys(a.responses).length,blank=a.questions.length-answered;
+  const flagged=a.review.length,flaggedBlank=a.review.filter(id=>!(id in a.responses)).length;
   const dialog=document.querySelector('#finish');
-  if(!dialog?.showModal)return confirm(`Submit this test? ${answered} answered, ${a.questions.length-answered} unanswered, ${a.review.length} flagged.`);
-  dialog.querySelector('p').textContent=`${answered} answered, ${a.questions.length-answered} skipped, ${a.review.length} marked for review.`;
+  if(!dialog?.showModal)return confirm(`Submit this test? ${answered} answered, ${blank} unanswered, ${flagged} flagged.`);
+  const sheet=view.querySelector('#questions');
+  if(sheet&&'popover' in sheet&&sheet.matches(':popover-open'))sheet.hidePopover();
+  dialog.querySelector('#finish-summary').innerHTML=
+    `<div><b>${answered}</b> Answered</div><div><b>${blank}</b> Unanswered</div>
+     <div><b>${flagged}</b> Flagged <small>(${flaggedBlank} unanswered)</small></div>`;
+  dialog.querySelector('.finish-clock').textContent=view.querySelector('.timer').textContent;
+  dialog.querySelector('[data-finish=blank]').hidden=!blank;
+  dialog.querySelector('[data-finish=flag]').hidden=!flagged;
   dialog.returnValue='';
-  dialog.showModal();
-  return new Promise(resolve=>{
-    dialog.onclose=()=>resolve(dialog.returnValue==='submit' && active===a && performance.now()<expires);
+  const choice=await new Promise(resolve=>{
+    dialog.onclose=()=>resolve(dialog.returnValue);
+    dialog.showModal();
   });
+  if(active!==a||performance.now()>=expires)return false;
+  if(choice==='blank'||choice==='flag'){
+    const index=a.questions.findIndex(q=>choice==='flag'?a.review.includes(q.id):!(q.id in a.responses));
+    if(index>=0){
+      paletteState={};
+      edit('jump',index);
+      await save();
+      view.querySelector('.question')?.focus({preventScroll:true});
+    }
+    return false;
+  }
+  return choice==='submit';
 }
 let paletteState={};
 function display(a,local=false){
   reset();
+  if(a.waiting||a.result){
+    queue.clear(a.id,true);
+    try{sessionStorage.removeItem(timingKey(a.id));}catch{}
+  }
   if(a.waiting){
     view.innerHTML=`<section class="card"><h2>Submission received</h2><p>Results and standings open at ${new Date(a.deadline).toLocaleString()}.</p>${button('events','Competitions')}</section>`;
     return;
   }
   if(a.result){
     const r=a.result;
+    const points=(count,rate)=>Math.round(count*rate*100)/100;
+    const {marks,penalty}=a.marking;
+    const elapsed=a.elapsedSeconds;
+    const levels=['easy','medium','hard'];
+    const groups=[...levels,'unrated'].map(level=>{
+      const rows=r.rows.filter(({q})=>(levels.includes(q.difficulty)?q.difficulty:'unrated')===level);
+      if(!rows.length)return '';
+      const right=rows.filter(row=>row.state==='correct').length;
+      const wrong=rows.filter(row=>row.state==='incorrect').length;
+      const tried=right+wrong;
+      return `<article class="card" data-level="${level}"><h3>${level[0].toUpperCase()+level.slice(1)}</h3>
+        <strong>${tried?Math.round(100*right/tried)+'% accuracy':'No answers'}</strong>
+        <p>${right} correct, ${wrong} wrong, ${rows.length-tried} skipped</p>
+        <p>${(points(right,marks)-points(wrong,penalty)).toFixed(2)} marks</p></article>`;
+    });
     view.innerHTML=`<h1>${esc(a.title)}</h1><div class="card result-top"><div class="score">${r.score} / ${r.max}</div>
     <p><b class="correct">${r.correct} correct</b> · <b class="incorrect">${r.incorrect} incorrect</b> · ${r.unanswered} unanswered · ${r.accuracy}% accuracy</p>
-    ${r.rows.length?`<p>Marks lost to negative marking &nbsp; <strong>${Number(Math.max(0,r.correct*r.max/r.rows.length-r.score).toFixed(2))}</strong></p>`:''}</div>
+    <p class="score-math">Earned <strong>${points(r.correct,marks)}</strong> &minus; penalty <strong>${points(r.incorrect,penalty)}</strong> = <strong>${r.score}</strong> marks</p>
+    <p>${r.incorrect} wrong &times; ${penalty} penalty each &middot; Elapsed ${Math.floor(elapsed/60)}m ${elapsed%60}s</p>
+    <div class="actions">${r.incorrect?button('missed','Mistake notebook'):''}${button('study','Plan revision','','btn outline')}</div></div>
     ${a.rankable?`<section class="card spaced comparison"><h2>Compare your score</h2>
       <p>See your best rank for this version of the test.</p>
       ${button('ranking','View leaderboard',a.id)}<div id="ranking" aria-live="polite"></div></section>`:''}
@@ -252,12 +336,14 @@ function display(a,local=false){
       return `<article class="card"><h3>${esc(name)}</h3>
         <p>${tried} of ${x.total} attempted</p><progress max="${x.total}" value="${tried}" aria-label="Attempted"></progress>
         <p>${x.correct} correct, ${x.incorrect} wrong, ${x.unanswered} skipped</p>
-        <strong>${tried?Math.round(100*x.correct/tried)+'% accuracy':'No answers'}</strong></article>`;
+        <strong>${tried?Math.round(100*x.correct/tried)+'% accuracy':'No answers'}</strong>
+        <p>${(points(x.correct,marks)-points(x.incorrect,penalty)).toFixed(2)} marks &middot; ${points(x.incorrect,penalty)} lost to penalties</p></article>`;
     }).join('')}</div>
+    ${groups.slice(0,3).some(Boolean)?`<h2 class="spaced">Difficulty breakdown</h2><div class="section-results difficulty-results">${groups.join('')}</div>`:''}
     ${button('progress','My progress','','btn outline')}${r.incorrect?'<button class="btn" id="retry-wrong">Retry wrong questions</button>':''}
-    <section id="retry-panel" hidden></section><h2 class="spaced">Answer review</h2>${r.rows.map(({q,chosen,state},i)=>`<article class="card review-card"><span class="tag ${state}">${state}</span>
+    <section id="retry-panel" hidden></section><h2 class="spaced">Answer review</h2>${r.rows.map(({q,chosen,state,timeMs},i)=>`<article class="card review-card"><span class="tag ${state}">${state}</span>${timeMs?`<p class="muted">${Math.max(1,Math.round(timeMs/1000))} s visible${timeMs>(a.deadline-a.startedAt)/r.rows.length?' · Over the per-question budget':''}</p>`:''}
     ${renderContext(q)}<h3>${i+1}. ${esc(q.prompt)}</h3><p>Your answer · ${esc(q.options[chosen]??'Skipped')}</p>
-    <p>Correct answer · ${esc(q.options[q.correct])}</p><p class="muted">${esc(q.explanation)}</p>
+    <p>${q.corrected||a.corrections?.some(n=>n.question===q.id)?"Original answer key":"Correct answer"} · ${esc(q.options[q.correct])}</p><p class="muted">${esc(q.explanation)}</p>
     ${correctionNote(q,a.corrections?.find(n=>n.question===q.id),esc)}
     ${a.corrections?.some(n=>n.question===q.id)?'':a.reported?.includes(q.id)?button('reports','View my reports','','btn outline'):button('report','Report question',a.id+':'+i,'btn outline')}
     <button class="btn outline" data-do="bookmark"  data-id="${a.id}" data-question="${q.id}" aria-pressed="${a.bookmarked.includes(q.id)}">${a.bookmarked.includes(q.id)?'Remove bookmark':'Bookmark'}</button></article>`).join('')}`;
@@ -267,8 +353,8 @@ function display(a,local=false){
       panel.hidden=!panel.hidden;
       retry.textContent=panel.hidden?'Retry wrong questions':'Close retry';
       if(panel.hidden)return;
-      const wrong=r.rows.filter(row=>row.state==='incorrect');
-      panel.innerHTML='<p>Practice only. Your score stays unchanged.</p>'+wrong.map(({q})=>
+      const wrong=r.rows.filter(row=>row.state==='incorrect').map(({q})=>({q:retryQuestion(q,a.corrections)}));
+      panel.innerHTML='<p>Practice uses approved corrections. Your score stays unchanged.</p>'+wrong.map(({q})=>
         `<article class="card question">${renderContext(q)}<h2>${esc(q.prompt)}</h2>
         ${q.options.map((o,i)=>`<button class="option" aria-pressed="false" data-choice="${i}">${esc(o)}</button>`).join('')}
         <p role="status"></p></article>`).join('');
@@ -284,11 +370,15 @@ function display(a,local=false){
     };
     return;
   }
+  if(!local){
+    confirmed=structuredClone(edits(a));
+    lastSave=null;
+  }
   active=a;
   if(paletteState.id!==a.id)paletteState={id:a.id,subject:'',status:''};
   const subjects=[...new Set(a.questions.map(item=>item.subject))];
   const q=a.questions[a.index];
-  view.innerHTML=`<div class="exam-top"><h2>${esc(a.title)}<small class="save-status" role="status">${local?"Saving…":"Saved"}</small></h2><strong class="timer"></strong></div>
+  view.innerHTML=`<div class="exam-top"><h2>${esc(a.title)}<small class="save-status" role="status">${esc(statusText(local?"Saving…":"Saved"))}</small></h2><strong class="timer"></strong></div>
   <div class="exam-grid"><article class="card question" tabindex="-1" aria-label="Question ${a.index+1} of ${a.questions.length}"><progress aria-label="Questions answered" max="${a.questions.length}" value="${Object.keys(a.responses).length}"></progress><p>Question ${a.index+1} of ${a.questions.length} &middot; ${esc(q.subject)}</p>${renderContext(q)}<h2>${esc(q.prompt)}</h2>
   ${q.options.map((o,i)=>button('answer',esc(o),i,'option'+(a.responses[q.id]===i?' selected':''))).join('')}
   <div class="qactions">${button('clear','Clear','','btn outline')}${button('mark',a.review.includes(q.id)?'Unmark':'Mark for review','','btn secondary')}
@@ -313,7 +403,7 @@ function display(a,local=false){
     globalThis.onresize=syncSheet;
   }
   const finish=document.querySelector('#finish');
-  finish?.querySelectorAll?.('button').forEach((b,i)=>b.onclick=()=>finish.close(i?'submit':'cancel'));
+  finish?.querySelectorAll?.('button').forEach(b=>b.onclick=()=>finish.close(b.dataset.finish));
   view.querySelectorAll('.option').forEach((el,i)=>el.setAttribute('aria-pressed',String(a.responses[q.id]===i)));
   view.querySelectorAll('.num').forEach((el,i)=>{
     const state=['Question '+(i+1),el.classList.contains('answered')?'answered':'unanswered'];
@@ -350,19 +440,27 @@ function display(a,local=false){
   }
   sheet?.addEventListener?.('toggle',event=>{
     if(event.newState==='open'){
+      sheet.querySelector('.sheet-trigger')?.focus({preventScroll:true});
       const current=sheet.querySelector('.num.current:not([hidden])');
       current?.scrollIntoView({block:'nearest'});
     }
   });
   if(!local){expires=performance.now()+a.deadline-a.now;retryAt=0;}
   dirty=local;
+  if(!local){
+    let cached;
+    try{cached=JSON.parse(sessionStorage.getItem(timingKey(a.id)));}catch{}
+    timing.load(a.questions.length,expires,a.timeMs,cached);
+  }
+  resumeClock();
   function tick(initial=false){
     const s=Math.max(0,Math.ceil((expires-performance.now())/1000));
     view.querySelector('.timer').textContent=Math.floor(s/60)+':'+String(s%60).padStart(2,'0');
     const clock=view.querySelector('.timer');
     clock.classList?.toggle('warning',s<=600 && s>300);
     clock.classList?.toggle('urgent',s<=300);
-    if(!s)document.querySelector('#finish')?.close?.('expired');
+    if(finish?.open)finish.querySelector('.finish-clock').textContent=clock.textContent;
+    if(!s)finish?.close?.('expired');
     if(!s)view.querySelector('.exam-grid').inert=true;
     if(!initial&&!pending&&Date.now()>=retryAt){
       if(dirty&&!conflict)run(save);
@@ -380,7 +478,7 @@ function warning(text){
   notice.textContent=text+' ';
 }
 function accept(remote,draft){
-  queue.clear(remote.id);
+  if(!remote.result&&!remote.waiting)queue.clear(remote.id);
   display(remote);
   if(remote.result&&draft&&JSON.stringify(remote.responses)!==JSON.stringify(draft.responses)){
     warning('The test closed before all changes reached the server. Only confirmed answers were scored.');
@@ -398,20 +496,35 @@ async function resume(id){
     warning('The local draft was unreadable. Showing the server copy.');
     return;
   }
+  if(draft.base?.seq===draft.seq&&draft.base.responses&&Array.isArray(draft.base.review))
+    confirmed=draft.base;
   remote.inFlight=draft.inFlight;
   Object.assign(remote,edits(draft));
   display(remote,true);
   await save();
 }
+function statusText(message){
+  const count=pendingQuestions(active,confirmed);
+  const changes=count?' · '+count+' question'+(count===1?'':'s')+' pending':'';
+  return message+changes+(lastSave?' · Last saved '+lastSave:'');
+}
 function saveStatus(message){
   const label=view.querySelector('.save-status');
-  if(label)label.textContent=message;
+  if(label&&active)label.textContent=statusText(message);
 }
-function offlineNotice(stored){
+let noticeVersion=0;
+function offlineNotice(write){
+  const version=++noticeVersion;
+  showOffline('pending');
+  write.then(state=>{
+    if(version===noticeVersion&&active&&dirty&&!saving&&!conflict)showOffline(state);
+  });
+}
+function showOffline(stored){
   saveStatus(globalThis.navigator?.onLine===false?'Offline · Unsynced':'Waiting to sync');
   const text=expires<=performance.now()
     ?'Time is up. Waiting for the server result. Unconfirmed answers may be excluded.'
-    :(stored?'Changes saved in this tab.':'Changes in memory only. Do not reload.')+
+    :(stored==='device'?'Changes saved on this device.':stored==='tab'?'Changes saved in this tab.':stored==='pending'?'Saving locally.':'Changes in memory only. Do not reload.')+
       ' Retrying automatically. Reconnect before time runs out for changes to count.';
   warning(text);
   notice.insertAdjacentHTML('beforeend',button('retry','Retry now'));
@@ -431,6 +544,21 @@ function edit(action,id){
     view.querySelector('[data-do="'+action+'"][data-id="'+id+'"]')?.focus?.({preventScroll:true});
   }
 }
+async function resolveConflict(){
+  const local=active;
+  const remote=await api('/attempts/'+local.id);
+  if(remote.result||remote.waiting)return accept(remote,local);
+  const {changes,conflicts}=mergeDraft(confirmed,local,remote);
+  const prompt=conflicts.length
+    ?'Use this tab’s answers for these differences?\n'+conflicts.join('\n')
+    :'Combine this tab’s edits with the latest server answers?';
+  if(!confirm(prompt+'\nOther server edits will be kept. Cancel to keep reviewing.'))
+    throw Error('Local changes retained.');
+  confirmed=structuredClone(edits(remote));
+  Object.assign(remote,changes);
+  display(remote,true);
+  await save();
+}
 async function save(){
   const a=active;
   saving=true;
@@ -442,15 +570,17 @@ async function save(){
       saveAgain=false;
       const draft=structuredClone(edits(a));
 
-      queue.stage(a,a.inFlight);
+      queue.stage(a,a.inFlight,confirmed);
       if(globalThis.navigator?.onLine===false)throw new Error('Offline');
       // Keep the request immutable for conflict checks while the student edits.
-      const remote=await synchronize(api,a.id,draft,a.inFlight,next=>{
+      const remote=await synchronize((path,body,method)=>api(path,body?{...body,timeMs:timing.snapshot()}:body,method),a.id,draft,a.inFlight,next=>{
         a.seq=next.seq;
         a.inFlight=next;
-        queue.stage(a,next);
+        queue.stage(a,next,confirmed);
       });
       if(remote.result||remote.waiting)return accept(remote,a);
+      confirmed=structuredClone(edits(remote));
+      lastSave=new Date().toLocaleTimeString('en-GB');
       delete a.inFlight;
       a.seq=remote.seq;
     }while(saveAgain);
@@ -467,7 +597,7 @@ async function save(){
       saveStatus(error.status===409?'Conflict · Not saved':'Save failed');
       throw error;
     }
-    offlineNotice(queue.stage(a,a.inFlight));
+    offlineNotice(queue.stage(a,a.inFlight,confirmed));
   }finally{
     saving=false;
   }
@@ -475,10 +605,13 @@ async function save(){
 async function submit(){
   if(dirty)await save();
   const a=active;
-  if(!a||dirty||!await confirmSubmission(a))return;
+  if(!a||dirty)return;
+  timing.pause();
+  if(!await confirmSubmission(a)){resumeClock();return;}
   try{
-    display(await api('/attempts/'+a.id+'/submit',{seq:a.seq}));
+    display(await api('/attempts/'+a.id+'/submit',{seq:a.seq,timeMs:timing.snapshot()}));
   }catch(error){
+    resumeClock();
     if(error.status!==409)throw error;
     // This tab had no unsaved edits. Require a new confirmation for the changed answers.
     await resume(a.id);
@@ -495,7 +628,11 @@ async function run(fn){
   const focused=document.activeElement;
   const current=view.querySelector('.num.current')?.dataset?.id;
   pending=true;
-  view.inert=true;
+  const status=document.querySelector('#request-status');
+  const slow=status&&fn!==save?setTimeout(()=>{
+    status.textContent='Still loading. Please wait.';
+  },800):null;
+  view.inert=fn!==save;
   nav.inert=true;
   notice.hidden=true;
   try{await fn();}
@@ -504,16 +641,23 @@ async function run(fn){
     notice.textContent=e.message+' ';
     if(dirty&&active){
       notice.append('Save unconfirmed. ');
-      notice.insertAdjacentHTML('beforeend',button('retry','Retry save')+button('reload','Reload server copy','','btn outline'));
+      notice.insertAdjacentHTML('beforeend',(conflict&&active.seq===confirmed.seq?button('merge','Compare and combine'):'')+button('retry','Retry save')+button('reload','Reload server copy','','btn outline'));
       if(conflict)notice.scrollIntoView?.({block:'center'});
     }else if(e.dashboard){
       notice.textContent='Could not load your tests. Check your connection and try again. ';
       notice.insertAdjacentHTML('beforeend',button('home','Retry'));
     }else if(!nav.hidden)notice.insertAdjacentHTML('beforeend',button('home','Return to my tests'));
   }finally{
+    clearTimeout(slow);
+    if(status)status.textContent='';
     pending=false;
     view.inert=false;
     nav.inert=false;
+    if(fn===submit&&active&&active===wasActive&&notice.hidden&&performance.now()<expires){
+      const trigger=view.querySelector('.exam-grid>.sheet-trigger');
+      const target=trigger?.getClientRects?.().length?trigger:focused;
+      if(target?.isConnected)target.focus();
+    }
     if(submitRequested){
       submitRequested=false;
       if(active&&!dirty)run(submit);
@@ -582,28 +726,28 @@ document.addEventListener('click',e=>{
     }
     if(saving){
       edit(action,id);
-      queue.stage(active,active.inFlight);
+      queue.stage(active,active.inFlight,confirmed);
       saveAgain=true;
       return;
     }
     if(pending)return;
     const offline=dirty;
     edit(action,id);
-    if(offline)offlineNotice(queue.stage(active,active.inFlight));
+    if(offline)offlineNotice(queue.stage(active,active.inFlight,confirmed));
     else run(save);
     return;
   }
-  if(dirty&&!['retry','reload'].includes(action))return;
+  if(dirty&&!['retry','reload','merge'].includes(action))return;
   run(async()=>{
     if(action==='ranking'){
       const data=await api('/rankings/'+id);
-      const {total,best,attempt,average,top,meanAccuracy,leaders,revision}=data;
+      const {total,minimum,best,attempt,average,top,meanAccuracy,leaders,revision}=data;
       const delta=n=>(n>0?'+':'')+n.toFixed(2);
       const area=view.querySelector('#ranking');
       b.textContent='Refresh leaderboard';
       area.innerHTML=`<p class="spaced">Version ${revision} &middot; ${total} student${total===1?'':'s'} &middot; Best score per student</p>
         <p>This attempt <b>${attempt}</b> &middot; Personal best <b>${best.score}</b></p>
-        ${total===1?'<p>You are the first student to finish. Comparisons will appear when another student finishes.</p>':`
+        ${total<minimum?`<p class="rank-pending">Rankings appear once ${minimum} students complete this version. ${minimum-total} more needed.</p>`:`
           <div class="rank-grid">${[['Your rank',best.rank+' / '+total],['Percentile',best.percentile],['Average score',average],['Top score',top]].map(([label,value])=>`<div>${label}<strong>${value}</strong></div>`).join('')}</div>
           <p>Your best is ${delta(best.score-average)} marks relative to the average. Your accuracy was ${best.accuracy}% compared with ${meanAccuracy}% overall.</p>
           <p class="muted">Equal scores share rank. Percentile counts students at or below your best score. The earliest started attempt breaks personal ties.</p>
@@ -654,7 +798,7 @@ document.addEventListener('click',e=>{
       const {accountScreen}=await import('./account-ui.mjs');
       return accountScreen(action,view,api,run,login,esc);
     }
-    if(action==='progress'||action==='saved'||action==='study'){
+    if(['progress','saved','study','missed'].includes(action)){
       const {openProgress}=await import('./progress-ui.mjs');
       return openProgress(view,api,esc,action,run);
     }
@@ -684,18 +828,20 @@ document.addEventListener('click',e=>{
       const {openBank}=await import('./bank-ui.mjs');
       return openBank(view,api,run,esc,filterRow);
     }
-    if(action==='home')return home();
+    if(action==='home'){if(active)checkpoint();return home();}
     if(action==='logout-all'){
       if(!confirm('Sign out on every device, including this one?'))return;
       await api('/logout-all',{});
+      await queue.logout();
       return login();
     }
-    if(action==='logout'){await api('/logout',{});return login();}
+    if(action==='logout'){await api('/logout',{});await queue.logout();return login();}
     if(action==='start'){
       const [testId,revision]=id.split(':');
       return display(await api('/attempts',{testId,revision:Number(revision)}));
     }
     if(action==='open')return resume(id);
+    if(action==='merge'&&active&&conflict)return resolveConflict();
     if(action==='reload'){
       if(confirm('Discard pending changes and load the server copy?'))return accept(await api('/attempts/'+active.id));
       throw new Error('Local changes retained.');

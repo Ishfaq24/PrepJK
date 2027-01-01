@@ -75,7 +75,7 @@ test('quality metrics track approval, reports and superseded answer keys',async 
   await db.run("UPDATE users SET role='reviewer' WHERE email='reviewer@example.org'");
   const q=await admin('/bank',{question:{subject:'Math',topic:'Sum',difficulty:'medium',prompt:'2+3?',options:['4','5','6','7'],correct:0,explanation:'Test fixture',source:'Original'}});
   await admin('/bank/'+q.id,{action:'submit',revision:1});
-  await reviewer('/bank/'+q.id,{action:'approve',revision:2,rights:'Original test fixture'});
+  await reviewer('/bank/'+q.id,{action:'approve',revision:2,reviewAnswer:0,rights:'Original test fixture'});
   const m=await admin('/mocks',{action:'save',title:'Sum',ids:[q.id],minutes:5,marks:1,penalty:0});
   await admin('/mocks/'+m.id,{action:'publish',revision:1});
   const a=await student('/attempts',{testId:m.id,revision:2});
@@ -87,7 +87,8 @@ test('quality metrics track approval, reports and superseded answer keys',async 
   await admin('/reports/'+report.id,{action:'approve',revision:2});
   const data=await admin(stats);
   assert.deepEqual(data.quality,{open:0,pending:0,corrections:1,outdated:1});
-  assert.equal(data.difficulty.medium,1);
-  assert.deepEqual(data.subjects,[{name:'Math',total:1,approved:1}]);
+  assert.equal(data.questions.review,1);
+  assert.equal(data.difficulty.medium,0);
+  assert.deepEqual(data.subjects,[{name:'Math',total:1,approved:0}]);
   assert.equal(data.performance[0].accuracy,null);
 });
